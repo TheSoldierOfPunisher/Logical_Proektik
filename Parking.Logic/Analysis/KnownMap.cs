@@ -42,13 +42,17 @@ public sealed class KnownMap(Area lane)
     private static void Merge(List<Area> spans)
     {
         spans.Sort((a, b) => a.X.CompareTo(b.X));
-        for (int i = spans.Count - 1; i > 0; i--)
+        if (spans.Count < 2) return;
+        int last = 0;
+        for (int i = 1; i < spans.Count; i++)
         {
-            var a = spans[i - 1];
+            var a = spans[last];
             var b = spans[i];
-            if (a.X + a.Width < b.X) continue;
-            spans[i - 1] = a with { Width = Math.Max(a.Width, b.X + b.Width - a.X) };
-            spans.RemoveAt(i);
+            if (a.X + a.Width < b.X)
+                spans[++last] = b;
+            else
+                spans[last] = a with { Width = Math.Max(a.Width, b.X + b.Width - a.X) };
         }
+        spans.RemoveRange(last + 1, spans.Count - last - 1);
     }
 }

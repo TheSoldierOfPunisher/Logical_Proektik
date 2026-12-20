@@ -8,6 +8,7 @@ internal sealed class Canvas : Control
     public Frame Data = null!;
     public Body[]? Draft;
     public string? Selected;
+    public SpotTarget? Tracked;
     public Action<string?, PointF>? Pick;
     public Action<PointF>? MoveObject;
     public readonly HashSet<string> Hidden = [];
@@ -193,6 +194,11 @@ internal sealed class Canvas : Control
                 if ((Vertical ? r.Height : r.Width) * zoom > 54 && (Vertical ? r.Width : r.Height) * zoom > 20)
                     labels.Add((new(r.Left + r.Width / 2, r.Top + r.Height / 2), $"{a.Width:F1} м"));
             }
+        }
+        if (Tracked != null)
+        {
+            using var selected = Stroke(Color.MediumPurple, .16f);
+            g.DrawRectangle(selected, Rect(Tracked.Bounds));
         }
     }
     public static Color Signal(Reading state) => state switch

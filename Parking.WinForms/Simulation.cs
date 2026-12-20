@@ -35,9 +35,19 @@ internal record Frame(Body Driver, Body[] Others, RoadReport Report, Sensor[] Se
     PointF[][] Hulls, Body? Finish = null, Decision? Expert = null, double? Speed = null,
     double? Steering = null, double? Acceleration = null, double? Distance = null, double? Closest = null,
     int? Moving = null, string? Phase = null, string? Direction = null, string? Event = null, Area[]? Observed = null);
-internal record Scenario(RoadOptions Road, VehicleSettings Start, int Model, int Tint, Body[]? Objects = null)
+internal record Scenario(RoadOptions Road, VehicleSettings Start, int Model, int Tint, Body[]? Objects = null,
+    bool DynamicObjects = false, bool Vertical = false)
 {
     public static Scenario Default => new(new(36, 6, 2.5, 2, new()), new(new(4.6, 1.8, .5), 10, 4.4, Heading.East, 14, 5, 10), 3, 0x1675ed);
+    public static Scenario FromLogic(Parking.Logic.World.Scenario source)
+    {
+        source.CreateRoad();
+        var start = source.Vertical ? source.Vehicle.Rotate(new(source.Road.Length, true)) : source.Vehicle;
+        var objects = source.Cars.SelectMany((row, i) => row.Select(car => Fleet.FromMap(
+            car with { Id = $"{i + 1}:{car.Id}" }))).ToArray();
+        return new(source.Road with { Seed = source.Seed }, start, 3, 0x1675ed, objects,
+            DynamicObjects: true, Vertical: source.Vertical);
+    }
     public Body Driver => new("Я", Model, Tint, Start.X, Start.Y, Start.Size.Length, Start.Size.Width, 90 * ((int)Start.Direction - 1));
     public Area Lane(int index) => new(0, Road.Width + Road.LaneWidth * index, Road.Length, Road.LaneWidth);
     public double Across => Road.Width + Road.Rows * Road.LaneWidth;
@@ -76,6 +86,7 @@ internal sealed class Preview : ISource, ISensorSystem
     readonly ParkingRoad? road;
     Scenario scene;
     readonly Map[] maps;
+    readonly Dictionary<string, Body> initialBodies = [];
     Map snapshot = null!;
     public string Status => road == null ? "Статичная карта" : "Пошаговое окружение";
 
@@ -85,9 +96,27 @@ internal sealed class Preview : ISource, ISensorSystem
         maps = input.Validate();
         sensor = scans ?? new MockSensor();
         var o = input.Road;
-        if (input.Objects == null) road = new(o.Length, o.Rows, o.Traffic, o.Seed, traffic, o.Width, o.LaneWidth);
+        if (input.Objects == null)
+            road = new(o.Length, o.Rows, o.Traffic, o.Seed, traffic, o.Width, o.LaneWidth);
+        else if (input.DynamicObjects)
+        {
+            if (input.Objects.Any(b => b.Barrier || !maps.Any(m => Contains(m.Lane, b.Box))))
+                throw new InvalidDataException("Для динамической карты машины должны целиком находиться в одном ряду.");
+            var cars = maps.Select((m, i) => input.Objects.Where(b => Contains(m.Lane, b.Box))
+                .Select(b =>
+                {
+                    initialBodies.Add($"{i + 1}:{b.Id}", b);
+                    return new ParkedCar(b.Id, b.Box);
+                }).ToArray()).ToArray();
+            road = new(o, cars, o.Seed, traffic);
+        }
         analyzer = new(maps.Select(m => m.Lane).ToArray());
     }
+    static bool Contains(Area lane, Area box) => box.X >= lane.X - 1e-8 && box.Y >= lane.Y - 1e-8 &&
+        box.X + box.Width <= lane.X + lane.Width + 1e-8 &&
+        box.Y + box.Height <= lane.Y + lane.Height + 1e-8;
+    public bool CanAdvance => road != null;
+    public SpotCheck CheckSpot(SpotTarget target) => analyzer.CheckSpot(target);
     public void Configure(Settings settings) => road?.ConfigureTraffic(settings);
     public IEnumerable<LaneScan> Scan(SensorPose pose, Map world)
     {
@@ -109,7 +138,9 @@ internal sealed class Preview : ISource, ISensorSystem
         var pose = new SensorPose(car.X, car.Y, scene.Start.SensorRange);
         var scans = road?.Scan(this, pose) ?? maps.Select(m => Scan(pose, m).ToArray()).ToArray();
         var report = analyzer.Observe(car.X, scene.Start.Size, scans);
-        var bodies = scene.Objects ?? [..snapshot.Cars.Select(Fleet.FromMap),
+        Body[] bodies = road == null ? scene.Objects! : [..snapshot.Cars.Select(c =>
+            initialBodies.TryGetValue(c.Id, out var original) && original.Box == c.Bounds
+                ? original with { Id = c.Id } : Fleet.FromMap(c)),
             ..snapshot.Obstacles.Select((a,i)=>new Body($"O{i}",0,0,a.X+a.Width/2,a.Y+a.Height/2,a.Width,a.Height,Barrier:true))];
         return new(car, bodies, report, [], [], [], Observed: scans.SelectMany(row => row).Select(s => s.Observed).ToArray());
     }

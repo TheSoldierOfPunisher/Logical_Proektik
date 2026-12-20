@@ -31,6 +31,7 @@ internal sealed class MainForm : Form
     readonly FlowLayoutPanel results = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty };
     readonly string[] presets = ["Один ряд", "Плотная парковка", "Смешанный транспорт", "Два ряда", "Динамическая улица", "Крупный автомобиль", "Освобождение места", "Своя карта"];
     bool edited;
+    SpotTarget? tracked;
     readonly double[] rates = [.25, .5, 1, 2, 5, 10];
     ISource source = null!;
     bool updating, running;
@@ -112,6 +113,13 @@ internal sealed class MainForm : Form
             int id = i;
             menu.Items.Add(presets[i], null, (_, _) => Preset(id));
         }
+        var logicPresets = new ToolStripMenuItem("Готовые карты логики");
+        foreach (var (name, example) in Parking.Logic.World.Scenario.Examples())
+            logicPresets.DropDownItems.Add(name, null, (_, _) =>
+            {
+                if (CanReplace()) LoadScene(Scenario.FromLogic(example), 7);
+            });
+        menu.Items.Add(logicPresets);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Перехват места · нет модуля событий") { Enabled = false });
         menu.Items.Add(new ToolStripMenuItem("Внезапное препятствие · нет модуля событий") { Enabled = false });
@@ -164,6 +172,16 @@ internal sealed class MainForm : Form
             left.Controls.Add(new Label { AutoSize = true, Text = "●   " + label, ForeColor = Theme.C(color), Margin = new(0, 3, 0, 2) });
         foreach (var l in new[] { place, readings }) Copy(l, 252);
         BuildInspector();
+        KeyPreview = true;
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                tracked = canvas.Tracked = null;
+                ShowPlaces(canvas.Data);
+                canvas.Invalidate();
+            }
+        };
         LoadScene(current, index);
         timer.Tick += (_, _) => TickUi();
         timer.Start();
@@ -305,7 +323,7 @@ internal sealed class MainForm : Form
     {
         running = on; watch.Restart();
         play.Text = on ? "Ⅱ  Пауза" : elapsed == TimeSpan.Zero ? "▶  Старт" : "▶  Продолжить";
-        state.Text = source is Preview && (current.Objects != null || !current.Road.Traffic.Dynamic) ? "Просмотр" : on ? "В работе" : elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
+        state.Text = source is Preview p && (!p.CanAdvance || !current.Road.Traffic.Dynamic) ? "Просмотр" : on ? "В работе" : elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
         state.ForeColor = on ? Color.SeaGreen : Theme.Blue;
     }
     void TickUi()
@@ -349,14 +367,37 @@ internal sealed class MainForm : Form
             canvas.ShowFrame(f, running ? dt.TotalMilliseconds / rate : 0);
             UpdatePanels();
         }
-        else clock.Text = elapsed.ToString(@"hh\:mm\:ss\.f");
+        else
+        {
+            clock.Text = elapsed.ToString(@"hh\:mm\:ss\.f");
+            if (tracked != null) ShowPlaces(f);
+        }
     }
     RowCandidate[] displayed = [];
     void ShowPlaces(Frame f)
     {
         var list = f.Report.Candidates;
         parkingTitle.Text = $"Подходят по размеру   ·   {list.Length}";
-        place.Text = list.Length == 0 ? "В зоне обзора нет подходящих мест. Попробуйте сдвинуть автомобиль." : "Нажмите на карточку для приближения.";
+        place.Text = list.Length == 0 ? "В зоне обзора нет подходящих мест. Попробуйте сдвинуть автомобиль." : "Нажмите на карточку для выбора места.";
+        if (tracked != null && source is Preview p)
+        {
+            var check = p.CheckSpot(tracked);
+            var occupancy = check.Occupancy switch
+            {
+                SpotOccupancy.Free => "свободно",
+                SpotOccupancy.Occupied => "занято",
+                SpotOccupancy.PartiallyOccupied => "частично занято",
+                _ => "нет полного обзора"
+            };
+            var access = check.Access.Status switch
+            {
+                AccessStatus.Open => "открыт",
+                AccessStatus.Partial => "частичный",
+                AccessStatus.Blocked => "перекрыт",
+                _ => "неизвестен"
+            };
+            place.Text = $"Цель · ряд {tracked.Row} · {occupancy}\nДоступ {access} · проём {check.Access.LongestOpening:F2} м\nEsc — снять выбор";
+        }
         if (displayed.SequenceEqual(list)) return;
         displayed = list;
         results.SuspendLayout();
@@ -368,8 +409,10 @@ internal sealed class MainForm : Form
             card.Click += (_, _) =>
             {
                 var c = (RowCandidate)card.Tag!;
+                tracked = canvas.Tracked = SpotTarget.From(c);
                 Layer("Парковочные места", true);
                 canvas.FocusGap(c.Candidate.Gap);
+                ShowPlaces(canvas.Data);
             };
             ((Theme.SoftButton)card).DrawContent = g =>
             {
@@ -419,7 +462,7 @@ internal sealed class MainForm : Form
         UpdateInspector(f);
         clock.Text = elapsed.ToString(@"hh\:mm\:ss\.f");
         bool preview = source is Preview;
-        bool active = !preview || current.Objects == null && current.Road.Traffic.Dynamic;
+        bool active = source is not Preview p || p.CanAdvance && current.Road.Traffic.Dynamic;
         status.Text = preview ? (active ? $"Интервал событий {current.Road.Traffic.IntervalSeconds} с · без физики" : "Статичная карта · перемещайте авто ползунком") : $"{source.Status}   ·   {f.Phase}";
         play.Enabled = step.Enabled = speeds.Enabled = active;
         if (!active) state.Text = "Просмотр"; else if (!running) state.Text = elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
@@ -441,7 +484,7 @@ internal sealed class MainForm : Form
         var box = new RichTextBox { Dock = DockStyle.Fill, ForeColor = Theme.Ink, ReadOnly = true, BackColor = Color.White, BorderStyle = BorderStyle.None, Text = string.Join("\n\n", log), DetectUrls = false };
         form.Controls.Add(box); form.ShowDialog(this);
     }
-    void LoadScene(Scenario s, int id)
+    void LoadScene(Scenario s, int id, bool keepTarget = false)
     {
         try
         {
@@ -449,6 +492,8 @@ internal sealed class MainForm : Form
             var f = next.Sample(TimeSpan.Zero);
             if (!ReferenceEquals(s, current)) edited = false;
             source = next; canvas.Scene = s; canvas.Seconds = 0;
+            if (!keepTarget) tracked = canvas.Tracked = null;
+            vertical.Checked = s.Vertical;
             elapsed = carry = TimeSpan.Zero; Run(false);
             index = id;
             canvas.ShowFrame(f); canvas.Full();
@@ -508,13 +553,13 @@ internal sealed class MainForm : Form
         var next = form.Result;
         if (next == current.Road) return;
 
-        if (current.Objects != null && MessageBox.Show(this, "Заменить ручную карту сгенерированной?", "Окружение", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-        if (source is Preview p && current.Objects == null && next == (current.Road with { Traffic = next.Traffic }) &&
+        if (source is Preview p && p.CanAdvance && next == (current.Road with { Traffic = next.Traffic }) &&
             next.Traffic.InitialOccupancy == current.Road.Traffic.InitialOccupancy)
         {
             edited = true; p.Configure(next.Traffic); canvas.Scene = current with { Road = next };
             step.Text = $"Шаг +{next.Traffic.IntervalSeconds} с"; index = 7; UpdatePanels(); Log("Параметры движения обновлены"); return;
         }
+        if (current.Objects != null && MessageBox.Show(this, "Заменить ручную карту сгенерированной?", "Окружение", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
         if (current.Objects == null && !CanReplace()) return;
         var a = current.Driver.Box;
         if (a.Height > next.Width) { MessageBox.Show(this, "Измените ширину дороги или ориентацию автомобиля."); return; }
@@ -564,13 +609,18 @@ internal sealed class MainForm : Form
     {
         Run(false);
         using var editor = new Editor(current, canvas.Data);
-        if (editor.ShowDialog(this) == DialogResult.OK && editor.Result != current) { LoadScene(editor.Result, 7); if (current == editor.Result) edited = true; }
+        if (editor.ShowDialog(this) == DialogResult.OK && editor.Result != current)
+        {
+            var next = editor.Result with { Vertical = canvas.Vertical };
+            LoadScene(next, 7, keepTarget: true);
+            if (current == next) edited = true;
+        }
     }
     void Save()
     {
         using var file = new SaveFileDialog { Filter = "Сценарий JSON|*.json", FileName = "parking.json" };
         if (file.ShowDialog(this) != DialogResult.OK) return;
-        try { File.WriteAllText(file.FileName, JsonSerializer.Serialize(current, new JsonSerializerOptions { WriteIndented = true })); edited = false; Log("Сценарий сохранён"); }
+        try { File.WriteAllText(file.FileName, JsonSerializer.Serialize(current with { Vertical = canvas.Vertical }, new JsonSerializerOptions { WriteIndented = true })); edited = false; Log("Сценарий сохранён"); }
         catch (Exception ex) { MessageBox.Show(this, ex.Message); }
     }
     void Open()
@@ -578,7 +628,15 @@ internal sealed class MainForm : Form
         using var file = new OpenFileDialog { Filter = "Сценарий JSON|*.json" };
         if (file.ShowDialog(this) != DialogResult.OK) return;
         if (!CanReplace()) return;
-        try { LoadScene(JsonSerializer.Deserialize<Scenario>(File.ReadAllText(file.FileName)) ?? throw new InvalidDataException("Пустой сценарий"), 7); }
+        try
+        {
+            var json = File.ReadAllText(file.FileName);
+            using var document = JsonDocument.Parse(json);
+            var loaded = document.RootElement.TryGetProperty("Vehicle", out _)
+                ? Scenario.FromLogic(Parking.Logic.World.Scenario.Load(file.FileName))
+                : JsonSerializer.Deserialize<Scenario>(json) ?? throw new InvalidDataException("Пустой сценарий");
+            LoadScene(loaded, 7);
+        }
         catch (Exception ex) { MessageBox.Show(this, ex.Message); }
     }
     protected override void OnFormClosing(FormClosingEventArgs e)

@@ -172,6 +172,88 @@ unrestricted.Advance(TimeSpan.FromSeconds(5));
 Check(unrestricted.Scan(sensor, new SensorPose(3, 4, 30)).All(r => r.Single().Blocked.Length == 1),
     "Отключение блокировки");
 
+var presets = Scenario.Examples();
+foreach (var (name, scenario) in presets)
+{
+    var model = scenario.CreateRoad();
+    var seen = new RoadAnalyzer(model.Lanes).Observe(18, size, model.Scan(sensor, new(18, 4.5, 24)));
+    if (name == "Второй ряд перекрыт") Check(seen.Candidates.Single().Access.Status == AccessStatus.Blocked, name);
+    if (name == "Частичный доступ") Check(seen.Candidates.Single(c => c.Row == 2).Access.Status == AccessStatus.Partial, name);
+    if (name == "Один промежуток") Check(seen.Candidates.Length == 1, name);
+    if (name is "Слишком тесно" or "Все места заняты") Check(seen.Candidates.Length == 0, name);
+}
+var draft = new CarEditor(presets["Пустая парковка"]);
+Check(draft.Place(0, 5, 4) && !draft.Place(0, 6, 4), "Редактор запрещает пересечение");
+Check(draft.Place(1, 15, 4, draft.At(0, 5)) && draft.At(0, 5) == null, "Перенос между рядами");
+var jsonFile = Path.GetTempFileName();
+try
+{
+    draft.Draft.Save(jsonFile);
+    var restored = Scenario.Load(jsonFile);
+    Check(restored.Road == draft.Draft.Road && restored.Vehicle == draft.Draft.Vehicle &&
+        restored.CreateRoad().SnapshotCars()[1].SequenceEqual(draft.Draft.Cars[1]), "Загрузка двухрядного сценария");
+    var horizontal = restored with { Vertical = false, Vehicle = restored.Vehicle.Rotate(new(36, true)) with
+        { SensorRange = 7, TurningRadius = 6 }, Road = restored.Road with { Traffic = new Settings(.3, .2, .4, 8) } };
+    horizontal.Save(jsonFile);
+    var loadedHorizontal = Scenario.Load(jsonFile);
+    Check(!loadedHorizontal.Vertical && loadedHorizontal.Vehicle == horizontal.Vehicle &&
+        loadedHorizontal.Road == horizontal.Road, "Горизонтальный сценарий и настройки");
+    var invalid = restored with { Cars = [[], [restored.Cars[1][0], restored.Cars[1][0] with { Id = "duplicate" }]] };
+    File.WriteAllText(jsonFile, System.Text.Json.JsonSerializer.Serialize(invalid));
+    try { Scenario.Load(jsonFile); throw new Exception("Пропущено наложение машин"); }
+    catch (InvalidDataException) { Console.WriteLine("OK  Некорректный сценарий отклонён"); }
+    draft.Remove(draft.At(1, 15)!);
+    Check(draft.At(1, 15) == null && restored.Cars[1].Length == 1, "Удаление без изменения сохранённой карты");
+    draft.Place(0, 8, 4);
+    draft.Clear();
+    Check(draft.Draft.Cars.All(r => r.Length == 0), "Очистка рядов");
+}
+finally { File.Delete(jsonFile); }
+
+var tracker = new RoadAnalyzer(near, far);
+LaneScan[] Front(params Area[] cars) => [new LaneScan(near, cars)];
+LaneScan[] Back(params Area[] cars) => [new LaneScan(far, cars)];
+var initialReport = tracker.Observe(5, size, Front(), Back(far with { Width = 2 }));
+var target = SpotTarget.From(initialReport.Candidates.Single(c => c.Row == 2));
+Check(tracker.CheckSpot(target).Occupancy == SpotOccupancy.Free, "Выбранный промежуток свободен");
+tracker.Observe(5, size, Front(near), Back());
+var trackedStatus = tracker.CheckSpot(target);
+Check(trackedStatus.Occupancy == SpotOccupancy.Free && trackedStatus.Access.Status == AccessStatus.Blocked,
+    "Место расширилось, но доступ перекрыт");
+tracker.Observe(5, size, Front(near with { X = 5, Width = 2 }), Back(far with { X = 6, Width = 2 }));
+trackedStatus = tracker.CheckSpot(target);
+Check(trackedStatus.Occupancy == SpotOccupancy.PartiallyOccupied && trackedStatus.BlockedLength == 2 &&
+    trackedStatus.Access.Status == AccessStatus.Partial && trackedStatus.Access.LongestOpening == 5,
+    "Независимая проверка частичной занятости и проёма");
+var noGaps = tracker.Observe(5, size, Front(near), Back(far));
+Check(noGaps.Candidates.Length == 0 && tracker.CheckSpot(target).Occupancy == SpotOccupancy.Occupied,
+    "Цель исчезла из рейтинга");
+tracker.Observe(5, size, [], []);
+Check(tracker.CheckSpot(target) is { Occupancy: SpotOccupancy.Unknown, Access.Status: AccessStatus.Unknown },
+    "Память не подменяет текущий обзор");
+tracker.Observe(5, size, Front(), [new LaneScan(far with { Width = 8 }, [])]);
+Check(tracker.CheckSpot(target) is { Occupancy: SpotOccupancy.Unknown, ObservedLength: 6 },
+    "Часть исходного места вышла из обзора");
+tracker.Observe(5, size, Front(), Back());
+Check(tracker.CheckSpot(target) is { Occupancy: SpotOccupancy.Free, Access.Status: AccessStatus.Open },
+    "Место и доступ снова свободны");
+
+var nested = new KnownMap(near);
+nested.Update([new LaneScan(near, [near with { Width = 10 }, near with { X = 2, Width = 1 },
+    near with { X = 6, Width = 2 }])]);
+Check(nested.Blocked.Single().Width == 10, "Вложенные препятствия учитываются один раз");
+var firstTen = near with { Width = 10 };
+tracker.Observe(5, size, [new LaneScan(firstTen, []),
+    new LaneScan(near with { X = 2, Width = 1 }, []),
+    new LaneScan(near with { X = 6, Width = 2 }, [])], Back());
+Check(tracker.CheckSpot(target).Access.Status == AccessStatus.Unknown, "Вложенные сканы не расширяют обзор");
+var small = far with { X = 4, Width = 2 };
+var external = tracker.Observe(5, size, Front(), [new LaneScan(small, [small])]);
+external.Rows[1] = external.Rows[0];
+Check(tracker.CheckSpot(target) is { Occupancy: SpotOccupancy.Unknown, BlockedLength: 2 },
+    "Видна только занятая часть цели, внешний отчёт изолирован");
+Check(!draft.Place(0, 5, 4, new ParkedCar("stale", small)), "Отменён перенос уже удалённой машины");
+
 sealed class TestTraffic : ITrafficPhysics
 {
     public TrafficRequest? Last { get; private set; }
