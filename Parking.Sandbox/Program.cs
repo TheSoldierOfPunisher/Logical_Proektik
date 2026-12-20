@@ -1,6 +1,11 @@
 using Parking.Logic.Analysis;
 using Parking.Contracts;
 using Parking.Logic.World;
+using Parking.Logic.Expert;
+using Parking.Logic.Expert.Control;
+using Parking.Logic.Expert.Inference;
+using Parking.Logic.Expert.Knowledge;
+using Parking.Logic.Expert.Planning;
 
 static void Check(bool ok, string name)
 {
@@ -253,6 +258,149 @@ external.Rows[1] = external.Rows[0];
 Check(tracker.CheckSpot(target) is { Occupancy: SpotOccupancy.Unknown, BlockedLength: 2 },
     "Видна только занятая часть цели, внешний отчёт изолирован");
 Check(!draft.Place(0, 5, 4, new ParkedCar("stale", small)), "Отменён перенос уже удалённой машины");
+
+// ── Экспертная система: база знаний, вывод, планирование, команды ─────────────
+
+Map[] ExpertMaps(Scenario sc)
+{
+    double across = sc.Road.Width + sc.Road.Rows * sc.Road.LaneWidth;
+    return Enumerable.Range(0, sc.Road.Rows).Select(i =>
+    {
+        var lane = new Area(0, sc.Road.Width + sc.Road.LaneWidth * i, sc.Road.Length, sc.Road.LaneWidth);
+        return new Map(sc.Road.Length, across, lane, [], sc.Cars[i]);
+    }).ToArray();
+}
+
+ExpertInput ExpertInputFor(Scenario sc, Map[] maps, RoadAnalyzer analyzer, VehiclePose pose,
+    IReadOnlyList<ExpertObstacle>? extra = null)
+{
+    var sensorLocal = new MockSensor();
+    var scans = maps.Select(m => sensorLocal.Scan(
+        new SensorPose(pose.X, pose.Y, sc.Vehicle.SensorRange), m).ToArray()).ToArray();
+    var report = analyzer.Observe(pose.X, sc.Vehicle.Size, scans);
+    var obstacles = maps.SelectMany(m => m.Cars).Select(c => new ExpertObstacle(c.Id, c.Bounds)).ToList();
+    if (extra != null) obstacles.AddRange(extra);
+    return new ExpertInput(report, obstacles, pose, sc.Vehicle, sc.Road.Length, sc.Road.Width,
+        sc.Road.LaneWidth, sc.Road.Rows, analyzer.CheckSpot);
+}
+
+VehiclePose StartPose(Scenario sc)
+{
+    var rotated = sc.Vehicle.Rotate(new RoadLayout(sc.Road.Length, sc.Vertical));
+    return new VehiclePose(rotated.X, rotated.Y, 0);
+}
+
+var examples = Scenario.Examples();
+{
+    // Все места заняты: пригодных мест нет, цель — поиск.
+    var sc = examples["Все места заняты"];
+    var maps = ExpertMaps(sc);
+    var spotAnalyzer = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var outcome = expert.Process(ExpertInputFor(sc, maps, spotAnalyzer, StartPose(sc)));
+    Check(outcome.Target == null && outcome.GoalCode == "поиск" && outcome.Command.Gear == GearMode.Park,
+        "Эксперт: все места заняты — поиск без движения");
+    Check(outcome.InferenceText.Contains("Пригодных мест не выведено"), "Эксперт: объяснение поиска");
+    Check(expert.Knowledge.Rules.Count >= 20, "Эксперт: база знаний загружена");
+}
+{
+    // Один промежуток: место выбрано правилом, построен план из дуг, цель — подъезд.
+    var sc = examples["Один промежуток"];
+    var maps = ExpertMaps(sc);
+    var spotAnalyzer = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var outcome = expert.Process(ExpertInputFor(sc, maps, spotAnalyzer, StartPose(sc)));
+    Check(outcome.Target != null && outcome.Target.Bounds.X == 13.5 && outcome.Target.Bounds.Width == 9,
+        "Эксперт: выбран единственный промежуток");
+    Check(outcome.Applications.Any(a => a.RuleId == "R01" && a.Status == RuleApplicationStatus.Fired) &&
+          outcome.Applications.Any(a => a.RuleId == "R02" && a.Status == RuleApplicationStatus.Fired) &&
+          outcome.Applications.Any(a => a.RuleId == "S02" && a.Status == RuleApplicationStatus.Fired),
+        "Эксперт: цепочка правил R01 → R02 → S02");
+    Check(outcome.GoalCode == "подъезд" && outcome.ManoeuvreCode is "подъезд_вперёд" or "подъезд_назад",
+        "Эксперт: цель подъезд, манёвр подъезда");
+    Check(outcome.Trajectory != null &&
+          outcome.Trajectory.Segments.Any(s => s.Code == "заезд_вправо") &&
+          outcome.Trajectory.Segments.Any(s => s.Code == "выравнивание_влево"),
+        "Эксперт: план содержит две дуги заезда");
+    Check(outcome.Command.Gear == (outcome.ManoeuvreCode == "подъезд_назад" ? GearMode.Reverse : GearMode.Drive) &&
+          outcome.Command.Speed > 0, "Эксперт: команда подъезда физическому модулю");
+    Check(outcome.InferenceText.Contains("ЦЕПОЧКА ВЫВОДА") && outcome.InferenceText.Contains("S02"),
+        "Эксперт: наглядная цепочка вывода выбора места");
+    Console.WriteLine("OK  Эксперт: один промежуток — план и команда");
+}
+{
+    // "Несколько вариантов": выбирается более предпочтительное место, затем перепланирование.
+    var sc = examples["Несколько вариантов"];
+    var maps = ExpertMaps(sc);
+    var spotAnalyzer = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var start = StartPose(sc);
+    var first = expert.Process(ExpertInputFor(sc, maps, spotAnalyzer, start));
+    Check(first.Target != null && first.Target.Row == 1 && Math.Abs(first.Target.Bounds.X - 16.5) < 1e-6,
+        "Эксперт: из нескольких вариантов выбран лучший");
+    var blocked = new ExpertObstacle("внезапный", new Area(18, 6.35, 4.5, 1.8));
+    var second = expert.Process(ExpertInputFor(sc, maps, spotAnalyzer, start, [blocked]));
+    Check(second.Target != null && second.Target != first.Target && second.Target.Row == 1 &&
+          Math.Abs(second.Target.Bounds.X - 4.5) < 1e-6,
+        "Эксперт: занятие выбранного места запускает перепланирование");
+    Check(second.Replan.Contains("Перепланирование") && second.Change.Contains("Смена цели"),
+        "Эксперт: объяснение перепланирования и смены цели");
+    Check(second.Applications.Any(a => a.RuleId == "R04" && a.Status == RuleApplicationStatus.Fired) &&
+          second.Applications.Any(a => a.RuleId == "R05" && a.Status == RuleApplicationStatus.Fired),
+        "Эксперт: немонотонные правила R04 → R05");
+    Console.WriteLine("OK  Эксперт: перепланирование при занятии места");
+}
+{
+    // Внезапное препятствие на траектории: аварийный стоп, затем продолжение после устранения.
+    var sc = examples["Один промежуток"];
+    var maps = ExpertMaps(sc);
+    var spotAnalyzer = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var start = StartPose(sc);
+    var normal = expert.Process(ExpertInputFor(sc, maps, spotAnalyzer, start));
+    var barrier = new ExpertObstacle("барьер", new Area(start.X + 2.38, 4.5 - 0.6, 0.3, 1.2));
+    var stopped = expert.Process(ExpertInputFor(sc, maps, spotAnalyzer, start, [barrier]));
+    Check(stopped.GoalCode == "стоп_препятствие" && stopped.Command.Gear == GearMode.Park &&
+          stopped.ObstacleNote != null && stopped.Event != null,
+        "Эксперт: препятствие на траектории — аварийный стоп");
+    var resumed = expert.Process(ExpertInputFor(sc, maps, spotAnalyzer, start));
+    Check(resumed.GoalCode == "подъезд" && resumed.Command.Gear != GearMode.Park,
+        "Эксперт: после устранения препятствия движение возобновлено");
+    Console.WriteLine("OK  Эксперт: реакция на препятствие и возобновление");
+}
+{
+    // Полный цикл: кинематический исполнитель выполняет команды эксперта до завершения парковки.
+    var sc = examples["Один промежуток"];
+    var maps = ExpertMaps(sc);
+    var spotAnalyzer = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var start = StartPose(sc);
+    var car = new VehicleKinematics(start, new ManoeuvrePlanner(sc.Vehicle.Size, sc.Vehicle.MaxSpeed).Wheelbase);
+    ExpertOutcome? last = null;
+    var stages = new List<string>();
+    for (int i = 0; i < 500; i++)
+    {
+        var input = ExpertInputFor(sc, maps, spotAnalyzer, car.Pose);
+        last = expert.Process(input);
+        if (last.Command.Gear != GearMode.Park && last.Command.Speed > 0)
+        {
+            if (stages.Count == 0 || stages[^1] != last.ManoeuvreCode) stages.Add(last.ManoeuvreCode);
+            car.Apply(last.Command, TimeSpan.FromMilliseconds(100));
+        }
+        else if (last.Command.Gear == GearMode.Park)
+        {
+            car.Apply(last.Command, TimeSpan.FromMilliseconds(100));
+        }
+        if (last.Completed) break;
+    }
+    Check(last is { Completed: true, GoalCode: "завершено" }, "Эксперт: парковка завершена");
+    Check(stages.Contains("заезд_вправо") && stages.Contains("выравнивание_влево"),
+        "Эксперт: пройдены обе дуги заезда");
+    Check(last!.Command.Gear == GearMode.Park, "Эксперт: финальная команда — стояночный тормоз");
+    Check(Math.Abs(car.Pose.Y - (6 + 2.5 / 2)) < 0.35 && Math.Abs(car.Pose.HeadingDegrees) < 3,
+        "Эксперт: автомобиль в границах места с выровненным курсом");
+    Console.WriteLine($"OK  Эксперт: цикл завершён за {stages.Count} этапов ({string.Join(" → ", stages)})");
+}
 
 sealed class TestTraffic : ITrafficPhysics
 {

@@ -30,7 +30,7 @@ internal record Sensor(string Id, PointF Origin, PointF Limit, PointF[] Field, P
 internal record Route(PointF[] Points, bool Planned, bool Reverse, bool Unsafe, PointF[] Envelope);
 internal record Decision(string Goal, Area? Target, string Reason, string[] Facts, string[] Rules,
     string Inference, string Manoeuvre, string Commands, string Stop, string Replan, string Change,
-    string Result, Dictionary<string, double> Membership);
+    string Result, Dictionary<string, double> Membership, string[]? Candidates = null);
 internal record Frame(Body Driver, Body[] Others, RoadReport Report, Sensor[] Sensors, Route[] Paths,
     PointF[][] Hulls, Body? Finish = null, Decision? Expert = null, double? Speed = null,
     double? Steering = null, double? Acceleration = null, double? Distance = null, double? Closest = null,
@@ -79,16 +79,16 @@ internal interface ISource
 }
 
 // ParkingRoad supplies actual world snapshots to ISensorSystem, even outside observed areas.
-internal sealed class Preview : ISource, ISensorSystem
+internal class Preview : ISource, ISensorSystem
 {
-    readonly ISensorSystem sensor;
-    RoadAnalyzer analyzer;
-    readonly ParkingRoad? road;
-    Scenario scene;
-    readonly Map[] maps;
-    readonly Dictionary<string, Body> initialBodies = [];
-    Map snapshot = null!;
-    public string Status => road == null ? "Статичная карта" : "Пошаговое окружение";
+    protected readonly ISensorSystem sensor;
+    protected RoadAnalyzer analyzer;
+    protected readonly ParkingRoad? road;
+    protected Scenario scene;
+    protected readonly Map[] maps;
+    protected readonly Dictionary<string, Body> initialBodies = [];
+    protected Map snapshot = null!;
+    public virtual string Status => road == null ? "Статичная карта" : "Пошаговое окружение";
 
     public Preview(Scenario input, ISensorSystem? scans = null, ITrafficPhysics? traffic = null)
     {
@@ -123,7 +123,7 @@ internal sealed class Preview : ISource, ISensorSystem
         snapshot = world;
         return sensor.Scan(pose, world);
     }
-    public void UpdateVehicle(Scenario next)
+    public virtual void UpdateVehicle(Scenario next)
     {
         next.Validate();
         scene = next;
@@ -131,7 +131,7 @@ internal sealed class Preview : ISource, ISensorSystem
         analyzer = new(maps.Select(m => m.Lane).ToArray());
     }
     public double? Position;
-    public Frame Sample(TimeSpan elapsed)
+    public virtual Frame Sample(TimeSpan elapsed)
     {
         road?.Advance(elapsed);
         var car = scene.Driver with { X = Position ?? scene.Start.X };

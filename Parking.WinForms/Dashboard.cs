@@ -116,6 +116,17 @@ internal static class Summaries
     static string Lines(string[]? values) => values is { Length: > 0 } ? string.Join("\n", values) : "—";
     public static readonly string[] Fields = ["Цель", "Выбранное место", "Причина выбора", "Манёвр", "Команды", "Факты", "Активные правила", "Степени принадлежности", "Вывод", "Причина остановки", "Перепланирование", "Смена цели", "Итог"];
     public static string Expert(Decision? d) => string.Join("\n", Fields.Zip(Values(d), (title, value) => title + "   " + value));
+    public static string Brief(Decision? d)
+    {
+        if (d == null) return "Экспертная система: нет решения";
+        var parts = new List<string> { d.Goal };
+        if (d.Target is Area a) parts.Add($"место X {a.X:F1}…{a.X + a.Width:F1}");
+        if (!string.IsNullOrWhiteSpace(d.Stop) && d.Stop != "—") parts.Add(d.Stop);
+        if (!string.IsNullOrWhiteSpace(d.Replan) && d.Replan != "—") parts.Add(d.Replan);
+        if (!string.IsNullOrWhiteSpace(d.Change) && d.Change != "—") parts.Add(d.Change);
+        if (!string.IsNullOrWhiteSpace(d.Result) && d.Result != "—") parts.Add(d.Result);
+        return string.Join(" · ", parts);
+    }
     public static string[] Values(Decision? d)
     {
         string target = d?.Target is Area a ? $"X {a.X:F2}   Y {a.Y:F2}\n{a.Width:F2} × {a.Height:F2} м" : "—";

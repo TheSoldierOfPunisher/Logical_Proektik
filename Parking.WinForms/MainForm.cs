@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 
 namespace Parking.WinForms;
@@ -72,7 +73,7 @@ internal sealed class MainForm : Form
     }
     public MainForm(Func<Scenario, ISource>? create = null)
     {
-        factory = create ?? (s => new Preview(s));
+        factory = create ?? (s => new ExpertSource(s));
         Text = "Параллельная парковка";
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new(96, 96);
         BackColor = Theme.Paper; ForeColor = Theme.Ink;
@@ -121,9 +122,19 @@ internal sealed class MainForm : Form
             });
         menu.Items.Add(logicPresets);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new ToolStripMenuItem("Перехват места · нет модуля событий") { Enabled = false });
-        menu.Items.Add(new ToolStripMenuItem("Внезапное препятствие · нет модуля событий") { Enabled = false });
-        menu.Opening += (_, _) => { for (int j = 0; j < presets.Length - 1; j++) ((ToolStripMenuItem)menu.Items[j]).Checked = j == index; };
+        var interceptItem = new ToolStripMenuItem("Перехват выбранного места", null, (_, _) => Inject("intercept"));
+        var obstacleItem = new ToolStripMenuItem("Внезапное препятствие", null, (_, _) => Inject("obstacle"));
+        var clearItem = new ToolStripMenuItem("Убрать помехи", null, (_, _) => Inject("clear"));
+        menu.Items.Add(interceptItem);
+        menu.Items.Add(obstacleItem);
+        menu.Items.Add(clearItem);
+        menu.Opening += (_, _) =>
+        {
+            for (int j = 0; j < presets.Length - 1; j++) ((ToolStripMenuItem)menu.Items[j]).Checked = j == index;
+            bool expert = source is ExpertSource;
+            interceptItem.Enabled = obstacleItem.Enabled = expert;
+            clearItem.Enabled = expert && ((ExpertSource)source).HasInjected;
+        };
         scenario.Click += (_, _) => menu.Show(scenario, 0, scenario.Height);
         Disposed += (_, _) => menu.Dispose();
         state.Margin = new Padding(3); state.Size = new(85, 35); state.TextAlign = ContentAlignment.MiddleCenter;
@@ -220,7 +231,7 @@ internal sealed class MainForm : Form
         pages[2].Controls.AddRange([Title("Датчики",250),diagram,sensorState,Title("Показания",250),readings,sensorRows,
             Theme.Button("Настроить слои",246,Layers)]);
         pages[3].Controls.AddRange([Title("Экспертная система",250),connection,
-            Theme.Button("Журнал решений",246,Journal)]);
+            Theme.Button("Журнал решений",246,Journal),Theme.Button("Цепочка вывода",246,Inference)]);
         for (int i = 0; i < decisions.Length; i++)
         {
             pages[3].Controls.Add(Title(Summaries.Fields[i], 250));
@@ -248,7 +259,7 @@ internal sealed class MainForm : Form
         double y = canvas.Vertical ? current.Road.Length - car.X : car.Y;
         string[] values = [Value(f.Speed,"м/с"),f.Direction??"—",Value(f.Acceleration,"м/с²"),Value(f.Distance,"м"),
             Value(x,"м"),Value(y,"м"),$"{((car.Angle-(canvas.Vertical?90:0))%360+360)%360:F1}°",
-            source is Preview?"—":$"{car.Wheels:F1}°",f.Moving?.ToString()??"—",f.Report.Candidates.Length.ToString(),
+            f.Steering.HasValue ? $"{car.Wheels:F1}°" : "—",f.Moving?.ToString()??"—",f.Report.Candidates.Length.ToString(),
             f.Sensors.Length==0?"—":f.Sensors.Length.ToString(),Value(f.Closest,"м")];
         for (int i = 0; i < metrics.Length; i++) metrics[i].Text = values[i];
         diagram.Data = f; diagram.Invalidate();
@@ -282,6 +293,7 @@ internal sealed class MainForm : Form
         sensorRows.ResumeLayout(true);
         connection.Text = f.Expert == null ? "Экспертная система не подключена" : "Подключена";
         connection.ForeColor = f.Expert == null ? Theme.Muted : Color.SeaGreen;
+        if (f.Expert != null && source is ExpertSource) connection.Text = "Подключена   ·   прямое нечёткое рассуждение";
         var data = Summaries.Values(f.Expert);
         for (int i = 0; i < decisions.Length; i++) decisions[i].Text = data[i];
     }
@@ -319,11 +331,16 @@ internal sealed class MainForm : Form
         done.Dock = DockStyle.Bottom; form.Controls.Add(done); form.AcceptButton = done; form.CancelButton = done;
         form.ShowDialog(this);
     }
+    bool CanSimulate()
+    {
+        if (source is ExpertSource) return true;
+        return source is not Preview p || p.CanAdvance && current.Road.Traffic.Dynamic;
+    }
     void Run(bool on)
     {
         running = on; watch.Restart();
         play.Text = on ? "Ⅱ  Пауза" : elapsed == TimeSpan.Zero ? "▶  Старт" : "▶  Продолжить";
-        state.Text = source is Preview p && (!p.CanAdvance || !current.Road.Traffic.Dynamic) ? "Просмотр" : on ? "В работе" : elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
+        state.Text = !CanSimulate() ? "Просмотр" : on ? "В работе" : elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
         state.ForeColor = on ? Color.SeaGreen : Theme.Blue;
     }
     void TickUi()
@@ -355,14 +372,19 @@ internal sealed class MainForm : Form
         elapsed += dt; canvas.Seconds = elapsed.TotalSeconds;
         if (f.Event != null) Log(f.Event);
         if (f.Report.Candidates.Any(c => c.AccessChanged)) Log("Изменился доступ во второй ряд");
-        if (f.Expert != null && Summaries.Expert(f.Expert) != Summaries.Expert(old.Expert)) Log(Summaries.Expert(f.Expert));
+        bool expertChanged = false;
+        if (f.Expert != null && Summaries.Brief(f.Expert) != Summaries.Brief(old.Expert))
+        {
+            expertChanged = true;
+            Log(Summaries.Brief(f.Expert));
+        }
         if (source is Preview && !old.Others.SequenceEqual(f.Others))
         {
             var ids = f.Others.Select(x => x.Id).ToHashSet();
             int removed = old.Others.Count(b => !ids.Contains(b.Id));
             Log($"Въезд +{ids.Count - old.Others.Length + removed}   ·   выезд −{removed}   ·   всего {ids.Count}");
         }
-        if (source is not Preview || !old.Others.SequenceEqual(f.Others) || old.Driver != f.Driver)
+        if (source is not Preview || expertChanged || !old.Others.SequenceEqual(f.Others) || old.Driver != f.Driver)
         {
             canvas.ShowFrame(f, running ? dt.TotalMilliseconds / rate : 0);
             UpdatePanels();
@@ -462,8 +484,12 @@ internal sealed class MainForm : Form
         UpdateInspector(f);
         clock.Text = elapsed.ToString(@"hh\:mm\:ss\.f");
         bool preview = source is Preview;
-        bool active = source is not Preview p || p.CanAdvance && current.Road.Traffic.Dynamic;
-        status.Text = preview ? (active ? $"Интервал событий {current.Road.Traffic.IntervalSeconds} с · без физики" : "Статичная карта · перемещайте авто ползунком") : $"{source.Status}   ·   {f.Phase}";
+        bool expert = source is ExpertSource;
+        bool active = CanSimulate();
+        string mode = expert ? $"{source.Status}   ·   {f.Phase}" : preview
+            ? (active ? $"Интервал событий {current.Road.Traffic.IntervalSeconds} с · без физики" : "Статичная карта · перемещайте авто ползунком")
+            : $"{source.Status}   ·   {f.Phase}";
+        status.Text = mode;
         play.Enabled = step.Enabled = speeds.Enabled = active;
         if (!active) state.Text = "Просмотр"; else if (!running) state.Text = elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
         scenario.Text = presets[index] + "   ▾";
@@ -484,6 +510,92 @@ internal sealed class MainForm : Form
         var box = new RichTextBox { Dock = DockStyle.Fill, ForeColor = Theme.Ink, ReadOnly = true, BackColor = Color.White, BorderStyle = BorderStyle.None, Text = string.Join("\n\n", log), DetectUrls = false };
         form.Controls.Add(box); form.ShowDialog(this);
     }
+    void Inject(string action)
+    {
+        if (source is not ExpertSource expert) return;
+        Run(false);
+        try
+        {
+            string? message = action switch
+            {
+                "intercept" => expert.InterceptSpot(),
+                "obstacle" => expert.InjectObstacle(),
+                "clear" => ClearInjected(expert),
+                _ => null
+            };
+            if (message != null) Log(message);
+            else if (action == "intercept") Log("Нет выбранной цели для перехвата — сначала дождитесь выбора места экспертом");
+            var f = expert.Sample(TimeSpan.Zero);
+            if (f.Event != null) Log(f.Event);
+            canvas.ShowFrame(f);
+            UpdatePanels();
+        }
+        catch (Exception ex) { Log("Ошибка события · " + ex.Message); }
+    }
+    static string ClearInjected(ExpertSource expert)
+    {
+        expert.ClearInjected();
+        return "Помехи убраны — эксперт пересматривает обстановку";
+    }
+    void Inference()
+    {
+        Run(false);
+        var d = canvas.Data.Expert;
+        var text = new StringBuilder();
+        if (d == null) text.AppendLine("Экспертная система не подключена.");
+        else
+        {
+            void Section(string title, string? body)
+            {
+                if (string.IsNullOrWhiteSpace(body)) return;
+                text.AppendLine("=== " + title + " ===");
+                text.AppendLine(body);
+                text.AppendLine();
+            }
+            var target = d.Target is Area a ? $"\nМесто: X {a.X:F2}, Y {a.Y:F2}, {a.Width:F2} × {a.Height:F2} м" : "";
+            Section("ЦЕЛЬ И ВЫБОР", $"{d.Goal}\nПричина: {d.Reason}{target}");
+            Section("ОЦЕНКА КАНДИДАТОВ", d.Candidates is { Length: > 0 } candidates ? string.Join("\n", candidates) : null);
+            Section("ФАКТЫ РАБОЧЕЙ ПАМЯТИ", d.Facts is { Length: > 0 } facts ? string.Join("\n", facts) : null);
+            Section("СРАБОТАВШИЕ И ОТКЛОНЁННЫЕ ПРАВИЛА", d.Rules is { Length: > 0 } rules ? string.Join("\n", rules) : null);
+            Section("СТЕПЕНИ ПРИНАДЛЕЖНОСТИ", d.Membership is { Count: > 0 } membership
+                ? string.Join("\n", membership.Select(p => $"{p.Key,-30} {p.Value:F3}")) : null);
+            Section("ЛОГИЧЕСКИЙ ВЫВОД", d.Inference);
+            Section("ПОСЛЕДОВАТЕЛЬНОСТЬ МАНЁВРОВ", d.Manoeuvre);
+            Section("УПРАВЛЯЮЩАЯ КОМАНДА", d.Commands);
+            Section("ОСТАНОВКА / ПЕРЕПЛАНИРОВАНИЕ / СМЕНА ЦЕЛИ",
+                $"Остановка: {d.Stop}\nПерепланирование: {d.Replan}\nСмена цели: {d.Change}");
+            Section("ИТОГ", d.Result);
+        }
+        using var form = new Form
+        {
+            Text = "Цепочка вывода экспертной системы",
+            MinimumSize = new(520, 400),
+            ClientSize = new(840, 700),
+            Padding = new Padding(12, 10, 12, 8),
+            BackColor = Color.White,
+            StartPosition = FormStartPosition.CenterParent
+        };
+        var box = new RichTextBox
+        {
+            Dock = DockStyle.Fill,
+            ReadOnly = true,
+            BackColor = Color.White,
+            ForeColor = Theme.Ink,
+            BorderStyle = BorderStyle.None,
+            Font = new Font("Consolas", 9.5f),
+            Text = text.ToString(),
+            WordWrap = false,
+            DetectUrls = false,
+            ScrollBars = RichTextBoxScrollBars.ForcedBoth
+        };
+        var close = Theme.Button("Закрыть", 120, form.Close, true);
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 6, 0, 0) };
+        bottom.Controls.Add(close);
+        form.Controls.Add(box);
+        form.Controls.Add(bottom);
+        form.AcceptButton = form.CancelButton = close;
+        form.ShowDialog(this);
+    }
     void LoadScene(Scenario s, int id, bool keepTarget = false)
     {
         try
@@ -501,7 +613,7 @@ internal sealed class MainForm : Form
             step.Text = $"Шаг +{s.Road.Traffic.IntervalSeconds} с";
             log.Clear(); Log($"Карта загружена · {f.Others.Length} объектов");
             UpdatePanels();
-            if (f.Expert != null) Log(Summaries.Expert(f.Expert));
+            if (f.Expert != null) Log(Summaries.Brief(f.Expert));
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "Сценарий"); }
     }
