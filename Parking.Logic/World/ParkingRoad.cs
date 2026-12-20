@@ -35,6 +35,19 @@ public sealed class ParkingRoad
         remainder = TimeSpan.Zero;
     }
 
+    internal ParkingRoad(RoadOptions config, ParkedCar[][] cars, int seed)
+    {
+        ConfigureTraffic(config.Traffic);
+        rows = cars.Select((row, i) =>
+        {
+            var lane = new Area(0, config.Width + config.LaneWidth*i, config.Length, config.LaneWidth);
+            return new WorldMap(new Map(config.Length, lane.Y + lane.Height, lane, [], row),
+                config.Traffic, unchecked(seed + i * 7919));
+        }).ToArray();
+    }
+
+    public ParkedCar[][] SnapshotCars() => rows.Select(r => r.Snapshot().Cars).ToArray();
+
     public Area[] Lanes => rows.Select(r => r.Snapshot().Lane).ToArray();
 
     internal static bool DirectAccess(Map front, Area target)

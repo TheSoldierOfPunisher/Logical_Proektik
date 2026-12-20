@@ -30,6 +30,7 @@ sealed class MapPreview : Form
     private readonly CheckBox vertical = new() { Text = "Вертикально", Checked = true, AutoSize = true };
     private readonly ListView ranking = new() { View = View.Details, FullRowSelect = true,
         HeaderStyle = ColumnHeaderStyle.Nonclickable, GridLines = true };
+    private SpotTarget? tracked;
     private ParkingRoad road = null!;
     private RoadAnalyzer analyzer = null!;
     private RoadReport report = null!;
@@ -43,7 +44,7 @@ sealed class MapPreview : Form
         MinimumSize = new Size(1010, 700);
         DoubleBuffered = ResizeRedraw = true;
         var step = new Button { Text = "Шаг +5 с", Width = 105 };
-        var reset = new Button { Text = "Новая карта", Width = 115 };
+        var reset = new Button { Text = "Карта ▾", Width = 115 };
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 60, Padding = new Padding(12, 10, 0, 0) };
         var settings = new Button { Text = "Автомобиль", Width = 112 };
         settings.Click += (_, _) =>
@@ -69,9 +70,73 @@ sealed class MapPreview : Form
         foreach (var (title, width) in new (string,int)[] { ("Ряд", 50), ("От — до, м", 122),
             ("Длина", 75), ("Балл", 65), ("Проём, м", 90), ("Прямой доступ", 155), ("Изменился", 105) })
             ranking.Columns.Add(title, width);
-        reset.Click += (_, _) => { seed = Random.Shared.Next(); ResetRoad(); };
+        ranking.MouseDoubleClick += (_, e) =>
+        {
+            if (ranking.GetItemAt(e.X, e.Y)?.Tag is RowCandidate selected)
+            {
+                tracked = SpotTarget.From(selected);
+                Invalidate();
+            }
+        };
+        KeyPreview = true;
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) { tracked = null; Invalidate(); }
+        };
+        Scenario CaptureScenario() => new(options, start, vertical.Checked, seed, road.SnapshotCars());
+        void OpenScenario(Scenario scenario, bool editing = false)
+        {
+            var next = scenario.CreateRoad();
+            updating = true;
+            options = scenario.Road;
+            seed = scenario.Seed;
+            start = scenario.Vehicle;
+            vertical.Checked = scenario.Vertical;
+            road = next;
+            analyzer = new RoadAnalyzer(road.Lanes);
+            step.Text = $"Шаг +{options.Traffic.IntervalSeconds} с";
+            if (!editing) tracked = null;
+            if (!editing) { seconds = 0; SetStart(); }
+            updating = false;
+            Arrange();
+            Observe();
+        }
+        var menu = new ContextMenuStrip();
+        reset.Disposed += (_, _) => menu.Dispose();
+        reset.Click += (_, _) => menu.Show(reset, 0, reset.Height);
+        menu.Items.Add("Редактор карты…", null, (_, _) =>
+        {
+            using var editor = new MapEditorDialog(CaptureScenario());
+            if (editor.ShowDialog(this) == DialogResult.OK) OpenScenario(editor.Result, true);
+        });
+        menu.Items.Add("Новая случайная карта", null, (_, _) => { seed = Random.Shared.Next(); ResetRoad(); });
+        var examples = new ToolStripMenuItem("Готовые карты");
+        foreach (var (name, scenario) in Scenario.Examples())
+            examples.DropDownItems.Add(name, null, (_, _) => OpenScenario(scenario));
+        menu.Items.Add(examples);
+        menu.Items.Add(new ToolStripSeparator());
+        void ScenarioFile(bool saving)
+        {
+            using FileDialog file = saving ? new SaveFileDialog { FileName = "parking.json" } : new OpenFileDialog();
+            file.Filter = "Сценарий парковки (*.json)|*.json";
+            file.DefaultExt = "json";
+            if (file.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                if (saving) CaptureScenario().Save(file.FileName);
+                else OpenScenario(Scenario.Load(file.FileName));
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+                or System.Text.Json.JsonException or ArgumentException or OverflowException)
+            {
+                MessageBox.Show(this, ex.Message, "Ошибка сценария", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        menu.Items.Add("Сохранить сценарий…", null, (_, _) => ScenarioFile(true));
+        menu.Items.Add("Загрузить сценарий…", null, (_, _) => ScenarioFile(false));
         vertical.CheckedChanged += (_, _) =>
         {
+            if (updating) return;
             start = start.Rotate(new RoadLayout(LengthMetres, !vertical.Checked));
             Arrange();
             Observe();
@@ -146,6 +211,7 @@ sealed class MapPreview : Form
 
     private void ResetRoad()
     {
+        tracked = null;
         SetStart();
         seconds = 0;
         road = new ParkingRoad(LengthMetres, options.Rows, options.Traffic, seed, roadWidth: options.Width, laneWidth: options.LaneWidth);
@@ -172,6 +238,7 @@ sealed class MapPreview : Form
                 _ => "Неизвестен"
             };
             var row = ranking.Items.Add(item.Row.ToString());
+            row.Tag = item;
             if (item.AccessChanged) status += " *";
             row.SubItems.AddRange(new string[] { $"{gap.X:F2} — {gap.X+gap.Width:F2}", $"{gap.Width:F2}",
                 $"{c.Score:F1}", $"{item.Access.LongestOpening:F2}", status, item.AccessChanged ? "Да" : "—" });
@@ -179,6 +246,28 @@ sealed class MapPreview : Form
         }
         ranking.EndUpdate();
         Invalidate();
+    }
+
+    private string TrackingText()
+    {
+        if (tracked == null) return vertical.Checked ? "Прямой доступ    * изменение проёма"
+            : "Двойной щелчок — выбрать место · Esc — снять";
+        var check = analyzer.CheckSpot(tracked);
+        string state = check.Occupancy switch
+        {
+            SpotOccupancy.Free => "свободно",
+            SpotOccupancy.Occupied => "занято",
+            SpotOccupancy.PartiallyOccupied => "частично занято",
+            _ => "нет полного обзора"
+        };
+        string access = check.Access.Status switch
+        {
+            AccessStatus.Open => "открыт",
+            AccessStatus.Blocked => "перекрыт",
+            AccessStatus.Partial => "частичный",
+            _ => "неизвестен"
+        };
+        return $"Ряд {tracked.Row} · {state} · доступ {access}";
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -217,6 +306,13 @@ sealed class MapPreview : Form
                 foreach (var blocked in row.Blocked) Draw(blocked, Brushes.Coral);
             }
             if (options.Rows == 2) Draw(new(0,options.Width + options.LaneWidth - .03,LengthMetres,.06), Brushes.White);
+            if (tracked != null)
+            {
+                var b = layout.ToWorld(tracked.Bounds);
+                using var outline = new Pen(Color.Indigo, overview ? 2 : 3);
+                g.DrawRectangle(outline, (float)b.X*scale, (float)b.Y*scale,
+                    (float)b.Width*scale, (float)b.Height*scale);
+            }
             g.Restore(state);
         }
 
@@ -247,9 +343,9 @@ sealed class MapPreview : Form
         Note($"{seconds} с   ·   Позиция {XMetres:F1} м   ·   По размеру: {report.Candidates.Length}", ranking.Top - 54);
         if (up)
         {
-            Note(options.Traffic.Dynamic ? $"Шаг симуляции {options.Traffic.IntervalSeconds} с   ·   Рядов {options.Rows}" : "Динамика отключена", 85);
+            Note("Двойной щелчок — выбрать место · Esc — снять", 85);
             Note(Dimensions, 114);
-            Note("Прямой доступ    * изменение проёма", ranking.Top - 27);
+            Note(TrackingText(), ranking.Top - 27);
             Note("Зелёный — подходит   ·   Жёлтый — мало места", ranking.Bottom + 18);
             Note("Серый — вне обзора    ·    Оранжевый — занято", ranking.Bottom + 46);
             Note("Синяя рамка — участок на крупном плане.", ranking.Bottom + 74);
@@ -257,7 +353,7 @@ sealed class MapPreview : Form
         }
         else
         {
-            Note(Dimensions, ranking.Top - 27);
+            Note(Dimensions + "     " + TrackingText(), ranking.Top - 27);
         }
     }
 }

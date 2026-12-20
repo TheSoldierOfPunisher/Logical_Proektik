@@ -2,7 +2,6 @@ using Parking.Logic.World;
 
 namespace Parking.WinForms;
 
-internal record RoadOptions(int Length, double Width, double LaneWidth, int Rows, Settings Traffic);
 
 sealed class EnvironmentDialog : Form
 {
