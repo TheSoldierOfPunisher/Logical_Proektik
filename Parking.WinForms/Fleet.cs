@@ -8,9 +8,11 @@ internal static class Fleet
     internal static Body FromMap(ParkedCar c)
     {
         var b = c.Bounds;
+        var pose = c.Pose ?? new TrafficPose(b.X + b.Width / 2, b.Y + b.Height / 2, b.Width, b.Height);
         int n = c.Id.Aggregate(0, (h, v) => unchecked(h * 31 + v)) & int.MaxValue;
-        int model = b.Width switch { < 4.15 => 2, < 4.5 => n % 2 == 0 ? 5 : 6, < 4.8 => 3, < 5 => n % 2 == 0 ? 4 : 7, _ => 8 };
-        return new(c.Id, model, Colors[n % Colors.Length], b.X + b.Width / 2, b.Y + b.Height / 2, b.Width, b.Height);
+        int model = pose.Length switch { < 4.15 => 2, < 4.5 => n % 2 == 0 ? 5 : 6, < 4.8 => 3, < 5 => n % 2 == 0 ? 4 : 7, _ => 8 };
+        return new(c.Id, model, Colors[n % Colors.Length], pose.X, pose.Y, pose.Length, pose.Width,
+            Angle: pose.HeadingDegrees, Reverse: pose.Reverse);
     }
 
     public static void Draw(Graphics g, Body b, bool shadow, bool blink, Image? sprite = null)

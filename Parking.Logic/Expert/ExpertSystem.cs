@@ -33,6 +33,8 @@ public sealed class ExpertSystem
     private bool firstArcLatched;
 
     private bool completed;
+    private bool searchReverse;
+    private ExpertOutcome? parkedOutcome;
     private string? completionResult;
     private string replanText = "—";
     private string changeText = "—";
@@ -67,6 +69,8 @@ public sealed class ExpertSystem
         entryLatched = false;
         firstArcLatched = false;
         completed = false;
+        searchReverse = false;
+        parkedOutcome = null;
         completionResult = null;
         replanText = "—";
         changeText = "—";
@@ -97,6 +101,7 @@ public sealed class ExpertSystem
 
     public ExpertOutcome Process(ExpertInput input)
     {
+        if (parkedOutcome != null) return parkedOutcome with { Pose = input.Pose, Event = null };
         // Планировщик зависит от габаритов и максимальной скорости автомобиля.
         var carSize = input.Settings.Size;
         var activePlanner = new ManoeuvrePlanner(carSize, input.Settings.MaxSpeed);
@@ -105,8 +110,10 @@ public sealed class ExpertSystem
         double length = carSize.Length, width = carSize.Width, margin = carSize.EndMargin;
 
         var given = new List<GivenFact>();
+        AddSearchFacts(input, given);
         var spots = new List<SpotData>();
         var spotById = new Dictionary<string, SpotData>();
+        var evaluatedPlans = new Dictionary<string, PlannedTrajectory>();
         bool matchedPrevious = false;
         Area? previousGap = previousTarget?.Bounds;
 
@@ -128,9 +135,30 @@ public sealed class ExpertSystem
                 spotId = ResolveSpotId(candidate.Row, gap);
             }
 
+            // Сохраняем выбранный участок при изменении границы обзора.
+            var target = wasPrevious ? previousTarget! : SpotTarget.From(candidate);
+            if (!wasPrevious && candidate.Row == 2 && candidate.Access.Status != AccessStatus.Open)
+            {
+                var opening = input.Report.Rows[0].Gaps.Select(front =>
+                {
+                    double start = Math.Max(front.X, gap.X);
+                    return gap with { X = start, Width = Math.Min(front.X + front.Width, gap.X + gap.Width) - start };
+                }).Where(section => section.Width >= length + 2 * margin)
+                  .OrderByDescending(section => section.Width)
+                  .FirstOrDefault();
+                if (opening.Width > 0) target = new SpotTarget(candidate.Row, opening);
+            }
+            double targetLength = Math.Max(12, length + 2 * margin + 4);
+            if (!wasPrevious && target.Bounds.Width > targetLength)
+            {
+                var section = target.Bounds;
+                double center = Math.Clamp(input.Pose.X, section.X + targetLength / 2,
+                    section.X + section.Width - targetLength / 2);
+                target = new SpotTarget(candidate.Row, section with { X = center - targetLength / 2, Width = targetLength });
+            }
             var data = new SpotData
             {
-                Id = spotId, Row = candidate.Row, Gap = gap, Target = SpotTarget.From(candidate),
+                Id = spotId, Row = candidate.Row, Gap = target.Bounds, Target = target,
                 Candidate = candidate, WasPrevious = wasPrevious
             };
             spots.Add(data);
@@ -186,16 +214,16 @@ public sealed class ExpertSystem
         foreach (var data in spots)
         {
             string id = data.Id;
-            double lengthRoom = 0.6 + 0.4 * Math.Clamp(data.Extra / Math.Max(0.5, 0.75 * length), 0, 1);
             if (data.Candidate != null)
             {
                 var c = data.Candidate;
                 data.Extra = Math.Max(0, data.Gap.Width - length - 2 * margin);
                 data.FitsBySize = GapDetector.Fits(data.Gap, length, width, margin);
                 data.Fit = data.FitsBySize ? 1 : 0;
-                data.Room = data.FitsBySize ? lengthRoom : 0;
-                data.Access = AccessMembership(c.Access.Status, c.Access.LongestOpening, data.Gap.Width);
-                data.AccessStatus = c.Access.Status.ToString();
+                data.Room = data.FitsBySize ? 0.6 + 0.4 * Math.Clamp(data.Extra / Math.Max(0.5, 0.75 * length), 0, 1) : 0;
+                var access = data.Row == 2 ? input.CheckSpot?.Invoke(data.Target).Access ?? c.Access : c.Access;
+                data.Access = AccessMembership(access.Status, access.LongestOpening, data.Gap.Width);
+                data.AccessStatus = access.Status.ToString();
                 if (data.Free <= 0 && !data.BlockedByObject)
                     data.Free = 1; // кандидат построен по наблюдению свободных промежутков
                 if (data.BlockedByObject)
@@ -205,6 +233,31 @@ public sealed class ExpertSystem
                 }
                 data.Score = data.Free > 0 ? Math.Clamp(c.Candidate.Score / 100.0, 0.05, 1.0) : 0;
                 data.Near = NearMembership(c.Candidate.DistanceAlongLane, length);
+            }
+
+            if (data.Free >= 0.5 && data.Fit >= 0.5 && data.Access >= 0.5)
+            {
+                if (data.WasPrevious && plan is { Feasible: true } && planTargetId == id)
+                {
+                    if (data.Row == 2)
+                        given.Add(new(Predicates.SecondRow, [id], 1, "Продолжается манёвр во второй ряд"));
+                }
+                else if (previousTarget == null || plan is not { Feasible: true } ||
+                         !spots.Any(s => s.WasPrevious && !s.BlockedByObject))
+                {
+                    var trial = activePlanner.Plan(input.Pose, input.Settings, data.Target, input.Obstacles, planBounds);
+                    if (trial.Feasible && trial.CollisionFree)
+                    {
+                        evaluatedPlans[id] = trial;
+                        if (data.Row == 2)
+                            given.Add(new(Predicates.SecondRow, [id], 1, "Траектория во второй ряд свободна"));
+                    }
+                    else if (!NearParkingFinish(input.Pose, input.Settings.Size, data.Target.Bounds))
+                    {
+                        data.Access = 0;
+                        data.AccessStatus = "TrajectoryBlocked";
+                    }
+                }
             }
 
             data.Suitability = data.Free >= 0.5 && data.Fit >= 0.5 && data.Access >= 0.5 && data.Room >= 0.5
@@ -262,13 +315,15 @@ public sealed class ExpertSystem
         // ── 3. Планирование траектории и факты положения автомобиля ───────────
         string? obstacleNote = null;
         bool obstacleOnPath = false;
+        ControlCommand? finalCorrection = null;
         if (chosen != null)
         {
             string signature = SpotSignature(chosen.Target);
             bool targetChanged = plan == null || planTargetId != chosen.Id || !plan.Feasible;
             if (targetChanged || plan == null)
             {
-                plan = activePlanner.Plan(input.Pose, input.Settings, chosen.Target, input.Obstacles, planBounds);
+                plan = evaluatedPlans.TryGetValue(chosen.Id, out var evaluated) ? evaluated :
+                    activePlanner.Plan(input.Pose, input.Settings, chosen.Target, input.Obstacles, planBounds);
                 planTargetId = chosen.Id;
                 planSignature = signature;
                 progress = 0;
@@ -303,13 +358,13 @@ public sealed class ExpertSystem
 
             var gap = chosen.Target.Bounds;
             var corners = Geometry.Corners(input.Pose.X, input.Pose.Y, length, width, input.Pose.HeadingDegrees);
-            double targetCx = plan?.FinishPose.X ?? (gap.X + gap.Width / 2);
-            double targetCy = plan?.FinishPose.Y ?? (gap.Y + gap.Height / 2);
-            bool inPlace = Geometry.RectContains(gap, corners, 0.03) &&
-                           Math.Abs(input.Pose.X - targetCx) <= 0.35 &&
-                           Math.Abs(input.Pose.Y - targetCy) <= 0.35 &&
-                           Math.Abs(Geometry.NormalizeDegrees(input.Pose.HeadingDegrees)) <= 30;
-            bool aligned = Math.Abs(Geometry.NormalizeDegrees(input.Pose.HeadingDegrees)) <= 2.5;
+            bool nearFinish = NearParkingFinish(input.Pose, carSize, gap);
+            double rearClearance = corners.Min(p => p.X) - gap.X;
+            double frontClearance = gap.X + gap.Width - corners.Max(p => p.X);
+            bool inPlace = nearFinish && rearClearance >= margin - 0.025 && frontClearance >= margin - 0.025;
+            bool aligned = Math.Abs(Geometry.NormalizeDegrees(input.Pose.HeadingDegrees)) <= 1.0;
+            if (nearFinish && (!inPlace || !aligned))
+                finalCorrection = TryParkingCorrection(input, gap, rearClearance, frontClearance, activePlanner.Wheelbase);
             bool stopped = Math.Abs(input.Pose.Speed) <= 0.03;
             double distToStart = Geometry.Distance(input.Pose.X, input.Pose.Y, plan!.StartPose.X, plan.StartPose.Y);
             bool hasReverse = plan.HasReverseStage;
@@ -323,13 +378,17 @@ public sealed class ExpertSystem
             bool hasFirstArc = plan.FirstArcEndDistance > plan.EntryStartDistance + 1e-4;
             if (hasFirstArc && progress >= plan.FirstArcEndDistance - 0.03) firstArcLatched = true;
             bool firstArcDone = hasFirstArc && firstArcLatched;
-            obstacleOnPath = DetectObstacle(plan, progress, input.Pose, carSize, input.Obstacles, out obstacleNote);
+            obstacleOnPath = finalCorrection == null && !inPlace &&
+                DetectObstacle(plan, progress, input.Pose, carSize, input.Obstacles, out obstacleNote);
 
             string sid = chosen.Id;
             if (atStart) given.Add(new(Predicates.AtStart, [], 1, $"До точки старта {distToStart:F2} м"));
             if (entryStarted) given.Add(new(Predicates.EntryStarted, [], 1, "Точка старта достигнута — начат заезд"));
             if (firstArcDone) given.Add(new(Predicates.FirstArcDone, [], 1, "Первая дуга заднего хода пройдена"));
             if (inPlace) given.Add(new(Predicates.InPlace, [sid], 1, "Кузов в границах выбранного места"));
+            if (finalCorrection != null)
+                given.Add(new(Predicates.ParkingCorrection, [sid], 1,
+                    $"Запас сзади {rearClearance:F2} м, спереди {frontClearance:F2} м"));
             if (aligned) given.Add(new(Predicates.Aligned, [], 1, $"Курс {input.Pose.HeadingDegrees:F1}°"));
             if (stopped) given.Add(new(Predicates.Stopped, [], 1, $"Скорость {input.Pose.Speed:F2} м/с"));
             if (plan.StartPose.X >= input.Pose.X) given.Add(new(Predicates.StartAhead, [], 1, "Точка старта впереди"));
@@ -403,6 +462,17 @@ public sealed class ExpertSystem
                 changeText = $"Выбрана цель: {newLabel}";
             }
             previousTarget = chosen.Target;
+            // Привязываем удерживаемую цель к фактической конечной позе, чтобы
+            // небольшие изменения видимой границы промежутка не перестраивали весь заезд.
+            if (plan is { Feasible: true })
+            {
+                var span = chosen.Target.Bounds;
+                double reserveLength = Math.Min(span.Width, length + 2 * margin + 1.0);
+                double left = Math.Clamp(plan.FinishPose.X - reserveLength / 2, span.X,
+                    span.X + span.Width - reserveLength);
+                previousTarget = new SpotTarget(chosen.Row, span with { X = left, Width = reserveLength });
+                planSignature = SpotSignature(previousTarget);
+            }
             previousTargetId = chosen.Id;
         }
 
@@ -432,9 +502,11 @@ public sealed class ExpertSystem
 
         // ── 6. Управляющая команда для физического модуля ──────────────────────
         var command = BuildCommand(modeCode, input, plan, progress, activePlanner, goalCode, obstacleNote, out string phaseText);
-        if (plan != null && !plan.Feasible && command.Gear != GearMode.Park)
+        bool correcting = modeCode == "коррекция_в_месте" && finalCorrection != null;
+        if (correcting) command = finalCorrection!;
+        if (!correcting && plan != null && !plan.Feasible && command.Gear != GearMode.Park)
             command = ControlCommand.Park("нет допустимой траектории в границах дороги");
-        if (plan != null && command.Gear != GearMode.Park &&
+        if (!correcting && plan != null && command.Gear != GearMode.Park &&
             !NextStepInsideBounds(input.Pose, command, activePlanner.Wheelbase, carSize, planBounds, modeCode))
             command = ControlCommand.Park("защита границы дороги");
 
@@ -493,7 +565,8 @@ public sealed class ExpertSystem
             stop = $"Препятствие на траектории: {obstacleNote ?? "объект впереди"} — движение остановлено до устранения.";
         else if (chosen == null)
             stop = previousTarget == null && occupiedOldId == null
-                ? "Пригодных мест для парковки в зоне обзора нет — ожидание."
+                ? (command.Gear == GearMode.Park ? "Пригодных мест нет — ожидание." :
+                    "Пригодных мест пока нет — обследование улицы.")
                 : "Выбранное место занято, других пригодных мест нет — ожидание.";
         else if (completed)
             stop = "Парковка завершена — автомобиль удерживается стояночным тормозом.";
@@ -514,7 +587,7 @@ public sealed class ExpertSystem
         string? eventText = pendingEventCandidate;
         pendingEventCandidate = null;
 
-        return new ExpertOutcome(
+        var output = new ExpertOutcome(
             input.Pose,
             goalCode,
             ManoeuvreText.Goal(goalCode),
@@ -543,6 +616,8 @@ public sealed class ExpertSystem
             completed,
             obstacleNote,
             eventText);
+        if (output.Completed) parkedOutcome = output;
+        return output;
     }
 
     private string? pendingEventCandidate;
@@ -600,6 +675,7 @@ public sealed class ExpertSystem
         nameof(AccessStatus.Open) => "открыт",
         nameof(AccessStatus.Partial) => "частично перекрыт",
         nameof(AccessStatus.Blocked) => "перекрыт",
+        "TrajectoryBlocked" => "нет свободной траектории",
         _ => "неизвестен"
     };
 
@@ -716,11 +792,67 @@ public sealed class ExpertSystem
             case "аварийный_стоп":
                 phase = "Стоп: препятствие на траектории";
                 return ControlCommand.Park(obstacleNote ?? "препятствие на траектории");
+            case "поиск_вперёд":
+                phase = "Обследование улицы вперёд";
+                return pose.Speed < -0.01 ? ControlCommand.Park("смена направления поиска") :
+                    MakeMoveCommand(GearMode.Drive, Math.Min(input.Settings.MaxSpeed, 0.65), 0, 0);
+            case "поиск_назад":
+                phase = "Повторное обследование улицы задним ходом";
+                return pose.Speed > 0.01 ? ControlCommand.Park("смена направления поиска") :
+                    MakeMoveCommand(GearMode.Reverse, Math.Min(input.Settings.MaxSpeed * 0.5, 0.65), 0, 0);
             case "ожидание":
             default:
                 phase = goalCode == "поиск" ? "Поиск свободного места" : "Ожидание";
                 return ControlCommand.Park(goalCode == "поиск" ? "поиск свободного места" : "ожидание");
         }
+    }
+
+    private void AddSearchFacts(ExpertInput input, List<GivenFact> given)
+    {
+        if (!input.ContinuousSearch)
+        {
+            if (CanSearch(input, false, true))
+                given.Add(new(Predicates.SearchClear, [], 1, "Впереди неизученное пространство и безопасный прямой проезд"));
+            return;
+        }
+
+        // На динамической карте уже обследованный участок может снова освободиться.
+        // Сохраняем направление до границы либо препятствия, чтобы не метаться.
+        if (!CanSearch(input, searchReverse, false))
+        {
+            if (!CanSearch(input, !searchReverse, false)) return;
+            searchReverse = !searchReverse;
+        }
+        if (searchReverse)
+            given.Add(new(Predicates.SearchReverse, [], 1, "Безопасное возвращение вдоль улицы для повторного поиска"));
+        else given.Add(new(Predicates.SearchClear, [], 1, "Безопасный проезд вперёд для повторного поиска"));
+    }
+
+    private static bool CanSearch(ExpertInput input, bool reverse, bool requireUnknown)
+    {
+        var pose = input.Pose;
+        double angle = Geometry.NormalizeDegrees(pose.HeadingDegrees);
+        bool east = Math.Abs(angle) <= 2;
+        if (!east && Math.Abs(Math.Abs(angle) - 180) > 2) return false;
+        double direction = (east ? 1 : -1) * (reverse ? -1 : 1);
+        // Если впереди уже обследована вся улица, ждём изменения обстановки.
+        bool unknownAhead = input.Report.Rows.Any(row =>
+        {
+            double edge = direction > 0 ? input.RoadLength : 0;
+            var areas = row.Gaps.Concat(row.Blocked).ToArray();
+            return areas.Length == 0 || !areas.Any(a =>
+                direction > 0 ? a.X + a.Width >= edge - 0.05 : a.X <= edge + 0.05);
+        });
+        if (requireUnknown && !unknownAhead) return false;
+        double look = Math.Min(1.0, input.Settings.SensorRange / 3);
+        var corners = Geometry.Corners(pose.X + direction * look, pose.Y,
+            input.Settings.Size.Length + 0.2, input.Settings.Size.Width + 0.2, pose.HeadingDegrees);
+        var current = Geometry.Corners(pose.X, pose.Y,
+            input.Settings.Size.Length, input.Settings.Size.Width, pose.HeadingDegrees);
+        if (corners.Any(p => p.X < 0 || p.X > input.RoadLength || p.Y < 0 || p.Y > input.RoadWidth))
+            return false;
+        var swept = Geometry.ConvexHull(current.Concat(corners));
+        return !input.Obstacles.Any(o => Geometry.PolygonsIntersect(swept, Geometry.RectCorners(o.Bounds)));
     }
 
     private static ControlCommand MakeMoveCommand(GearMode gear, double speed, double steeringDegrees, double brake)
@@ -731,6 +863,48 @@ public sealed class ExpertSystem
             ? $"СТОП · тормоз 100%"
             : $"{gearText} · v={speed:F2} м/с · руль {steeringDegrees:+0.0;-0.0;0.0}° ({steerDir}) · тормоз {brake * 100:F0}%";
         return new ControlCommand(gear, Math.Max(0, speed), steeringDegrees, brake, text);
+    }
+
+    private static bool NearParkingFinish(VehiclePose pose, VehicleSize size, Area gap) =>
+        Math.Abs(Geometry.NormalizeDegrees(pose.HeadingDegrees)) <= 12 &&
+        Geometry.RectContains(gap, Geometry.Corners(pose.X, pose.Y, size.Length, size.Width, pose.HeadingDegrees), 0.035);
+
+    private static ControlCommand? TryParkingCorrection(ExpertInput input, Area gap,
+        double rearClearance, double frontClearance, double wheelbase)
+    {
+        double margin = input.Settings.Size.EndMargin;
+        double heading = Geometry.NormalizeDegrees(input.Pose.HeadingDegrees);
+        // Если задняя машина близко, выравниваемся передним ходом, и наоборот.
+        bool forwardFirst = rearClearance < margin - 0.025 ? true :
+            frontClearance < margin - 0.025 ? false :
+            Math.Abs(input.Pose.Speed) > 0.03 ? input.Pose.Speed > 0 :
+            frontClearance >= rearClearance;
+        double maxSteer = Math.Min(70, Geometry.Deg(Math.Atan(wheelbase / input.Settings.TurningRadius)));
+        foreach (bool forward in new[] { forwardFirst, !forwardFirst })
+        {
+            double direction = forward ? 1 : -1;
+            double steer = Math.Clamp(-heading * 4 * direction, -maxSteer, maxSteer);
+            var command = MakeMoveCommand(forward ? GearMode.Drive : GearMode.Reverse,
+                Math.Min(0.24, input.Settings.MaxSpeed * 0.5), steer, 0);
+            var probe = new VehicleKinematics(input.Pose, wheelbase, input.Settings);
+            var size = input.Settings.Size;
+            bool safe = true;
+            for (int step = 0; step < 6; step++)
+            {
+                probe.Apply(command, TimeSpan.FromSeconds(0.1));
+                var corners = Geometry.Corners(probe.Pose.X, probe.Pose.Y, size.Length, size.Width, probe.Pose.HeadingDegrees);
+                if (!Geometry.RectContains(gap, corners, 0.035) || corners.Any(p =>
+                        p.X < 0 || p.X > input.RoadLength || p.Y < 0 ||
+                        p.Y > input.RoadWidth + input.Rows * input.LaneWidth) ||
+                    input.Obstacles.Any(o => Geometry.PolygonsIntersect(corners, Geometry.RectCorners(o.Bounds))))
+                {
+                    safe = false;
+                    break;
+                }
+            }
+            if (safe) return command;
+        }
+        return null;
     }
 
     private static bool NextStepInsideBounds(VehiclePose pose, ControlCommand command, double wheelbase,
@@ -827,10 +1001,13 @@ public sealed class ExpertSystem
             "заезд_вправо" => "Заезд задним ходом: руль вправо" + spot,
             "выравнивание_влево" => "Выравнивание задним ходом: руль влево" + spot,
             "выравнивание" => "Выравнивание кузова" + spot,
+            "коррекция_в_месте" => "Финальная коррекция положения и курса" + spot,
             "остановка" => "Остановка в выбранном месте" + spot,
             "завершено" => "Парковка завершена" + spot,
             "стоп_препятствие" => "Стоп: препятствие на траектории" + spot,
             "ожидание" => "Поиск свободного места",
+            "поиск_вперёд" => "Обследование улицы вперёд",
+            "поиск_назад" => "Повторное обследование улицы задним ходом",
             _ => ManoeuvreText.Title(maneuverCode)
         };
     }

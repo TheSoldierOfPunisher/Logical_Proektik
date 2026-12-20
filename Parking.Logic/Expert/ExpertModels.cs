@@ -17,7 +17,8 @@ public sealed record ExpertInput(
     double LaneWidth,
     int Rows,
     Func<SpotTarget, SpotCheck>? CheckSpot = null,
-    IReadOnlyList<string>? Notes = null);
+    IReadOnlyList<string>? Notes = null,
+    bool ContinuousSearch = false);
 
 public sealed record MembershipValue(string Name, double Degree, string Meaning);
 

@@ -43,6 +43,7 @@ public sealed record PlannedTrajectory(
     VehiclePose FinishPose)
 {
     public bool Feasible { get; init; } = true;
+    public bool CollisionFree { get; init; } = true;
     public double TotalLength => Points.Count == 0 ? 0 : Points[^1].Distance;
     public bool HasReverseStage => Segments.Any(s => s.Gear == GearMode.Reverse);
 
@@ -117,8 +118,11 @@ public static class ManoeuvreText
         "стоп_препятствие" => "Стоп: препятствие на траектории",
         "остановка" => "Остановка и фиксация",
         "выравнивание" => "Выравнивание кузова",
+        "коррекция_в_месте" => "Финальная коррекция положения и курса",
         "завершено" => "Парковка завершена",
         "ожидание" => "Ожидание свободного места",
+        "поиск_вперёд" => "Обследование улицы вперёд",
+        "поиск_назад" => "Повторное обследование улицы задним ходом",
         _ => code
     };
 

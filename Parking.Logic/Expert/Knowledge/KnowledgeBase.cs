@@ -12,6 +12,9 @@ public static class Predicates
     public const string Score = "оценка";
     public const string Near = "близко";
     public const string SelectedBefore = "выбрано_ранее";
+    public const string SecondRow = "второй_ряд_достижим";
+    public const string SearchClear = "можно_продолжить_поиск";
+    public const string SearchReverse = "поиск_задним_ходом";
     public const string OccupiedAfterChoice = "занято_после_выбора";
     public const string ObstacleOnPath = "препятствие_на_траектории";
 
@@ -20,6 +23,7 @@ public static class Predicates
     public const string EntryStarted = "заезд_начат";
     public const string FirstArcDone = "пройдена_дуга_1";
     public const string InPlace = "в_месте";
+    public const string ParkingCorrection = "коррекция_в_месте";
     public const string Aligned = "курс_выровнен";
     public const string Stopped = "остановлен";
     public const string StartAhead = "старт_впереди";

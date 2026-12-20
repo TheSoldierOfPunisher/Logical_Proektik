@@ -29,12 +29,20 @@ movingCar.ApplyCommand(new PhysicsCommand { Brake = true });
 movingCar.Step(.1);
 Check(movingCar.State.Speed == 0 && movingCar.State.Direction == MoveDirection.Stop,
     "Физика: торможение до остановки");
+movingCar.ApplyCommand(new PhysicsCommand { Brake = true });
+movingCar.Step(.2);
+Check(movingCar.State.Speed == 0 && Math.Abs(movingCar.State.X - 12) < 1e-9,
+    "Физика: тормоз не вызывает движение назад");
 
 var reversingCar = new VehiclePhysics(physicsSettings);
 reversingCar.ApplyCommand(new PhysicsCommand { Acceleration = 2, Reverse = true });
 reversingCar.Step(1);
 Check(Math.Abs(reversingCar.State.X - 8) < 1e-9 &&
     reversingCar.State.Direction == MoveDirection.Reverse, "Физика: задний ход");
+reversingCar.ApplyCommand(new PhysicsCommand { Brake = true });
+reversingCar.Step(1);
+Check(reversingCar.State.Speed == 0 && Math.Abs(reversingCar.State.X - 8) < 1e-9,
+    "Физика: торможение при заднем ходе не меняет направление");
 
 var turningCar = new VehiclePhysics(physicsSettings);
 turningCar.ApplyCommand(new PhysicsCommand { Acceleration = 2, Steering = 20 });
@@ -56,6 +64,55 @@ Check(trafficPhysics.TryStart(new TrafficRequest(1, trafficCar, Arriving: true),
 var trafficFrame = trafficPhysics.Step(TimeSpan.FromSeconds(5));
 Check(trafficFrame.Complete && trafficFrame.Bounds == trafficCar.Bounds,
     "Трафик: завершение въезда");
+
+var firstRowCar = new ParkedCar("first", new Area(10, 6.35, 4.5, 1.8));
+var frontMap = new Map(36, 8.5, new Area(0, 6, 36, 2.5), [], [firstRowCar]);
+var rearMap = new Map(36, 11, new Area(0, 8.5, 36, 2.5), [], []);
+var rearCar = new ParkedCar("rear", new Area(10, 8.85, 4.5, 1.8));
+var trafficCheck = new TrafficPhysics(5);
+Check(!trafficCheck.TryStart(new TrafficRequest(2, rearCar, true), [frontMap, rearMap]),
+    "Трафик: перекрытый второй ряд отклоняется");
+Check(trafficCheck.TryStart(new TrafficRequest(2, rearCar, true), [frontMap with { Cars = [] }, rearMap]),
+    "Трафик: после отклонения разрешён следующий манёвр");
+bool trafficTurned = false;
+TrafficFrame arrived = new(default, false);
+for (int i = 0; i < 400 && !arrived.Complete; i++)
+{
+    arrived = trafficCheck.Step(TimeSpan.FromMilliseconds(50));
+    trafficTurned |= arrived.Pose is { } trafficPose && Math.Abs(trafficPose.HeadingDegrees) > 5;
+}
+Check(trafficTurned, "Трафик: кузов поворачивается при въезде");
+Check(arrived.Complete && arrived.Bounds == rearCar.Bounds,
+    "Трафик: въезд из-за границы карты во второй ряд");
+Check(trafficCheck.TryStart(new TrafficRequest(2, rearCar, false),
+    [frontMap with { Cars = [] }, rearMap with { Cars = [rearCar] }]), "Трафик: начало выезда из второго ряда");
+bool departureTurned = false;
+TrafficFrame departed = new(default, false);
+for (int i = 0; i < 400 && !departed.Complete; i++)
+{
+    departed = trafficCheck.Step(TimeSpan.FromMilliseconds(50));
+    departureTurned |= departed.Pose is { } outbound && Math.Abs(outbound.HeadingDegrees) > 5;
+}
+Check(departureTurned && departed.Complete && !new Area(0, 0, 36, 11).Overlaps(departed.Bounds),
+    "Трафик: выезд с поворотами за границы карты");
+var twoRowRoad = new ParkingRoad(new RoadOptions(36, 6, 2.5, 2, new Settings(0, 0, 1, 1)),
+    [[firstRowCar], []], 42, new TrafficPhysics(5));
+twoRowRoad.Advance(TimeSpan.FromSeconds(20));
+Check(twoRowRoad.SnapshotCars().All(row => row.Length == 0),
+    "Трафик: выезд первого ряда за границы карты");
+var scriptedRoad = new ParkingRoad(new RoadOptions(36, 6, 2.5, 2, new Settings(0, 0, 0)),
+    [[firstRowCar], []], 42, new TrafficPhysics(5));
+Check(scriptedRoad.TrySchedule(new TrafficRequest(1, firstRowCar, false)), "Сценарий: заданный выезд стартует без случайных событий");
+scriptedRoad.Advance(TimeSpan.FromSeconds(20));
+Check(scriptedRoad.SnapshotCars()[0].Length == 0, "Сценарий: заданный выезд освобождает место");
+var ray = new RaySensor();
+var sensorPose = new SensorPose(12, 4, 20);
+var visibleRear = rearMap with { Cars = [firstRowCar, rearCar] };
+Check(!ray.Scan(sensorPose, visibleRear).Any(s => s.Blocked.Any(b => b.X < 12 && b.X + b.Width > 12)),
+    "Датчик: автомобиль первого ряда закрывает второй");
+Check(ray.Scan(sensorPose, visibleRear with { Cars = [rearCar] })
+    .Any(s => s.Blocked.Any(b => b.X < 12 && b.X + b.Width > 12)),
+    "Датчик: второй ряд виден после освобождения проёма");
 
 var settings = new Settings(0, 1, 1);
 var lane = new Area(0, 6, 24, 2.5);
@@ -346,6 +403,11 @@ var examples = Scenario.Examples();
         "Эксперт: все места заняты — поиск без движения");
     Check(outcome.InferenceText.Contains("Пригодных мест не выведено"), "Эксперт: объяснение поиска");
     Check(expert.Knowledge.Rules.Count >= 20, "Эксперт: база знаний загружена");
+    var shortView = sc with { Vehicle = sc.Vehicle with { SensorRange = 7 } };
+    var searching = new ExpertSystem().Process(ExpertInputFor(shortView, maps,
+        new RoadAnalyzer(maps.Select(m => m.Lane).ToArray()), StartPose(shortView)));
+    Check(searching.Target == null && searching.GoalCode == "поиск" && searching.Command.Gear == GearMode.Drive,
+        "Эксперт: активный поиск за границей текущего обзора");
 }
 {
     // Один промежуток: место выбрано правилом, построен план из дуг, цель — подъезд.
@@ -544,6 +606,100 @@ var examples = Scenario.Examples();
     Check(!leftRoad, "Эксперт: восстановление из смещённой позы — без выхода за карту");
     Check(Math.Abs(car.Pose.Y - (6 + 2.5 / 2)) < 0.35 && Math.Abs(car.Pose.HeadingDegrees) < 3,
         "Эксперт: восстановление из смещённой позы — автомобиль в месте");
+}
+
+{
+    var sc = examples["Свободный второй ряд"];
+    var maps = ExpertMaps(sc);
+    var parked = maps.SelectMany(m => m.Cars).ToArray();
+    var secondRowAnalyzer = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var config = sc.Vehicle.Rotate(new RoadLayout(sc.Road.Length, sc.Vertical));
+    var start = StartPose(sc);
+    var car = new VehicleKinematics(start, new ManoeuvrePlanner(config.Size, config.MaxSpeed).Wheelbase, config);
+    var realSensor = new RaySensor();
+    ExpertOutcome? result = null;
+    bool safe = true;
+    for (int i = 0; i < 1200; i++)
+    {
+        var readings = maps.Select(m => realSensor.Scan(new SensorPose(car.Pose.X, car.Pose.Y, config.SensorRange),
+            m with { Cars = parked }).ToArray()).ToArray();
+        var secondRowReport = secondRowAnalyzer.Observe(car.Pose.X, config.Size, readings);
+        result = expert.Process(new ExpertInput(secondRowReport, parked.Select(c => new ExpertObstacle(c.Id, c.Bounds)).ToArray(),
+            car.Pose, config, sc.Road.Length, sc.Road.Width, sc.Road.LaneWidth, sc.Road.Rows, secondRowAnalyzer.CheckSpot));
+        if (i == 0) Check(result.Target?.Row == 2, "Эксперт: приоритет выполнимого второго ряда");
+        car.Apply(result.Command, TimeSpan.FromMilliseconds(50));
+        var corners = Geometry.Corners(car.Pose.X, car.Pose.Y, config.Size.Length, config.Size.Width, car.Pose.HeadingDegrees);
+        if (corners.Any(p => p.X < -.003 || p.X > sc.Road.Length + .003 || p.Y < -.003 ||
+                p.Y > sc.Road.Width + sc.Road.Rows * sc.Road.LaneWidth + .003) ||
+            parked.Any(c => Geometry.PolygonsIntersect(corners, Geometry.RectCorners(c.Bounds)))) safe = false;
+        if (result.Completed) break;
+    }
+    Check(result is { Completed: true, Target.Row: 2 }, "Эксперт: физически выполненная парковка во второй ряд");
+    Check(safe, "Эксперт: второй ряд без столкновений и выхода за карту");
+}
+
+{
+    // Почти припаркованный автомобиль стоит вплотную к заднему соседу.
+    // Свободное место впереди должно использоваться для выравнивания.
+    var sc = examples["Один промежуток"];
+    var maps = ExpertMaps(sc);
+    var finalAnalyzer = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var config = sc.Vehicle.Rotate(new RoadLayout(sc.Road.Length, sc.Vertical));
+    var initial = new VehiclePose(13.5 + config.Size.Length / 2 + 0.13, 7.1, -4);
+    var car = new VehicleKinematics(initial, new ManoeuvrePlanner(config.Size, config.MaxSpeed).Wheelbase, config);
+    ExpertOutcome? result = null;
+    for (int i = 0; i < 500; i++)
+    {
+        var input = ExpertInputFor(sc, maps, finalAnalyzer, car.Pose) with { Settings = config };
+        result = expert.Process(input);
+        if (i == 0) Check(result.Command.Gear == GearMode.Drive &&
+            result.ManoeuvreCode == "коррекция_в_месте", "Эксперт: выравнивание вперёд при малом заднем зазоре");
+        car.Apply(result.Command, TimeSpan.FromMilliseconds(50));
+        if (result.Completed) break;
+    }
+    Check(result is { Completed: true } &&
+        Math.Abs(car.Pose.HeadingDegrees) <= 1.01 && car.Pose.X > initial.X + .2,
+        "Эксперт: доводка завершена после выравнивания и увеличения заднего зазора");
+}
+
+{
+    var sc = examples["Все места заняты"];
+    var maps = ExpertMaps(sc);
+    var analyzerForPatrol = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var config = sc.Vehicle.Rotate(new RoadLayout(sc.Road.Length, sc.Vertical)) with { SensorRange = 9 };
+    var easternEnd = new VehiclePose(33, 4.5, 0);
+    var first = expert.Process(ExpertInputFor(sc with { Vehicle = config }, maps, analyzerForPatrol, easternEnd)
+        with { ContinuousSearch = true });
+    Check(first.Command.Gear == GearMode.Reverse && first.GoalCode == "поиск",
+        "Эксперт: на динамической карте поиск продолжается от правой границы");
+    var westernEnd = new VehiclePose(3, 4.5, 0);
+    var second = expert.Process(ExpertInputFor(sc with { Vehicle = config }, maps, analyzerForPatrol, westernEnd)
+        with { ContinuousSearch = true });
+    Check(second.Command.Gear == GearMode.Drive, "Эксперт: на левой границе поиск снова идёт вперёд");
+
+    expert = new ExpertSystem();
+    analyzerForPatrol = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var car = new VehicleKinematics(easternEnd, config.Size.Length * .6, config);
+    var changed = maps.ToArray();
+    changed[0] = changed[0] with { Cars = changed[0].Cars.Where(c => c.Bounds.X != 4.5 && c.Bounds.X != 9).ToArray() };
+    ExpertOutcome? found = null;
+    for (int i = 0; i < 600; i++)
+    {
+        var currentMaps = i < 20 ? maps : changed;
+        var decision = expert.Process(ExpertInputFor(sc with { Vehicle = config }, currentMaps, analyzerForPatrol, car.Pose)
+            with { ContinuousSearch = true });
+        if (decision.Target != null)
+        {
+            found = decision;
+            break;
+        }
+        car.Apply(decision.Command, TimeSpan.FromMilliseconds(100));
+    }
+    Check(found?.Target is { Row: 1 } && car.Pose.X < 24,
+        "Эксперт: повторный проезд обнаруживает место, освобождённое вне исходного обзора");
 }
 
 sealed class TestTraffic : ITrafficPhysics

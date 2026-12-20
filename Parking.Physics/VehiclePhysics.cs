@@ -7,14 +7,22 @@ public sealed class VehiclePhysics
     private readonly VehicleSettings _settings;
     private readonly List<(double X, double Y)> _trajectory = new();
     private const int MaxTrajectory = 600;
+    private readonly double _wheelbase;
+    private double? _targetSpeed;
 
     public VehicleState State { get; private set; }
 
     public VehiclePhysics(VehicleSettings settings)
+        : this(settings, null, null)
+    {
+    }
+
+    public VehiclePhysics(VehicleSettings settings, VehicleState? initial, double? wheelbase = null)
     {
         _settings = settings;
+        _wheelbase = wheelbase ?? Math.Max(0.5, settings.Size.Length * 0.6);
         double angle = 90.0 * ((int)settings.Direction - 1);
-        State = new VehicleState
+        State = initial ?? new VehicleState
         {
             X = settings.X,
             Y = settings.Y,
@@ -29,15 +37,18 @@ public sealed class VehiclePhysics
             Signal = 0,
             Direction = MoveDirection.Stop
         };
-        _trajectory.Add((settings.X, settings.Y));
+        _trajectory.Add((State.X, State.Y));
     }
 
     public void ApplyCommand(ControlCommand cmd)
     {
-        double maxSteer = 45.0;
+        double maxSteer = 70.0;
         double steer = Math.Clamp(cmd.Steering, -maxSteer, maxSteer);
-        double accel = cmd.Brake ? -_settings.MaxSpeed * 2.0 : cmd.Acceleration;
+        double accel = cmd.Brake ? -Math.Sign(State.Speed) * _settings.MaxSpeed * 2.0 : cmd.Acceleration;
         if (cmd.Reverse && !cmd.Brake) accel = -Math.Abs(accel);
+        _targetSpeed = cmd.TargetSpeed is double speed
+            ? (cmd.Brake ? 0 : (cmd.Reverse ? -1 : 1) * Math.Clamp(speed, 0, _settings.MaxSpeed))
+            : null;
 
         State = State with
         {
@@ -53,20 +64,23 @@ public sealed class VehiclePhysics
     {
         if (dt <= 0) return;
 
-        double v = State.Speed + State.Acceleration * dt;
+        double v = _targetSpeed ?? (State.Speed + State.Acceleration * dt);
+        if (State.Brake && (State.Speed == 0 || Math.Sign(v) != Math.Sign(State.Speed))) v = 0;
         double max = _settings.MaxSpeed;
         v = Math.Clamp(v, -max * 0.5, max);
         if (Math.Abs(v) < 1e-4) v = 0;
 
         // TurningRadius ограничивает угол поворота
-        double L = _settings.Size.Length * 0.6;
+        double L = _wheelbase;
         double maxSteerByRadius = Math.Atan(L / _settings.TurningRadius) * 180.0 / Math.PI;
         double steer = Math.Clamp(State.Steering, -maxSteerByRadius, maxSteerByRadius);
         double steerRad = steer * Math.PI / 180.0;
 
         double thetaRad = State.Angle * Math.PI / 180.0;
-        double dx = v * Math.Cos(thetaRad) * dt;
-        double dy = v * Math.Sin(thetaRad) * dt;
+        double omega = v / L * Math.Tan(steerRad);
+        double mid = thetaRad + omega * dt / 2;
+        double dx = v * Math.Cos(mid) * dt;
+        double dy = v * Math.Sin(mid) * dt;
         // По часовой стрелке: положительный руль -> увеличение угла
         double dAngle = (v / L) * Math.Tan(steerRad) * dt * 180.0 / Math.PI;
 
@@ -85,6 +99,7 @@ public sealed class VehiclePhysics
             Y = newY,
             Angle = newAngle,
             Speed = v,
+            Acceleration = (v - State.Speed) / dt,
             Steering = steer,
             Wheels = steer,
             Distance = State.Distance + Math.Abs(v) * dt,

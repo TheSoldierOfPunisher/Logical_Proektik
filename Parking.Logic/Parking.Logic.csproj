@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Parking.Contracts/Parking.Contracts.csproj" />
+    <ProjectReference Include="../Parking.Physics/Parking.Physics.csproj" />
   </ItemGroup>
 </Project>

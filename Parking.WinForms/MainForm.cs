@@ -30,15 +30,18 @@ internal sealed class MainForm : Form
     readonly ToolTip tips = new();
     readonly Label positionTitle = Title("Позиция авто"), parkingTitle = Title("Найденные места", 248);
     readonly FlowLayoutPanel results = new() { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty };
-    readonly string[] presets = ["Один ряд", "Плотная парковка", "Смешанный транспорт", "Два ряда", "Динамическая улица", "Крупный автомобиль", "Освобождение места", "Своя карта"];
+    readonly string[] presets = DemoScenarios.Names;
     bool edited;
     SpotTarget? tracked;
     readonly double[] rates = [.25, .5, 1, 2, 5, 10];
     ISource source = null!;
     bool updating, running;
+    int selectedPage;
+    long lastPanelRefresh;
+    long lastDecisionRefresh;
     TimeSpan elapsed, carry;
     double rate = 1;
-    int index = 3;
+    int index = 1;
     Scenario current => canvas.Scene;
     static FlowLayoutPanel Column(int w) => new()
     {
@@ -109,31 +112,18 @@ internal sealed class MainForm : Form
         speeds.SelectedIndexChanged += (_, _) => rate = rates[speeds.SelectedIndex];
         scenario = Theme.Button("Сценарий", 210);
         var menu = new ContextMenuStrip();
-        for (int i = 0; i < presets.Length - 1; i++)
+        var choices = new List<ToolStripMenuItem>();
+        for (int i = 0; i < presets.Length; i++)
         {
             int id = i;
-            menu.Items.Add(presets[i], null, (_, _) => Preset(id));
+            if (i is 3 or 5) menu.Items.Add(new ToolStripSeparator());
+            var item = new ToolStripMenuItem(presets[i], null, (_, _) => Preset(id));
+            menu.Items.Add(item);
+            choices.Add(item);
         }
-        var logicPresets = new ToolStripMenuItem("Готовые карты логики");
-        foreach (var (name, example) in Parking.Logic.World.Scenario.Examples())
-            logicPresets.DropDownItems.Add(name, null, (_, _) =>
-            {
-                if (CanReplace()) LoadScene(Scenario.FromLogic(example), 7);
-            });
-        menu.Items.Add(logicPresets);
-        menu.Items.Add(new ToolStripSeparator());
-        var interceptItem = new ToolStripMenuItem("Перехват выбранного места", null, (_, _) => Inject("intercept"));
-        var obstacleItem = new ToolStripMenuItem("Внезапное препятствие", null, (_, _) => Inject("obstacle"));
-        var clearItem = new ToolStripMenuItem("Убрать помехи", null, (_, _) => Inject("clear"));
-        menu.Items.Add(interceptItem);
-        menu.Items.Add(obstacleItem);
-        menu.Items.Add(clearItem);
         menu.Opening += (_, _) =>
         {
-            for (int j = 0; j < presets.Length - 1; j++) ((ToolStripMenuItem)menu.Items[j]).Checked = j == index;
-            bool expert = source is ExpertSource;
-            interceptItem.Enabled = obstacleItem.Enabled = expert;
-            clearItem.Enabled = expert && ((ExpertSource)source).HasInjected;
+            for (int j = 0; j < choices.Count; j++) choices[j].Checked = j == index;
         };
         scenario.Click += (_, _) => menu.Show(scenario, 0, scenario.Height);
         Disposed += (_, _) => menu.Dispose();
@@ -193,7 +183,7 @@ internal sealed class MainForm : Form
                 canvas.Invalidate();
             }
         };
-        LoadScene(current, index);
+        LoadScene(DemoScenarios.Create(index), index);
         timer.Tick += (_, _) => TickUi();
         timer.Start();
     }
@@ -243,6 +233,7 @@ internal sealed class MainForm : Form
     }
     void SelectPage(int selected)
     {
+        selectedPage = selected;
         for (int i = 0; i < pages.Length; i++)
         {
             bool active = i == selected;
@@ -250,6 +241,8 @@ internal sealed class MainForm : Form
             tabs[i].BackColor = active ? Theme.Blue : Theme.Paper;
             tabs[i].ForeColor = active ? Color.White : Theme.Ink;
         }
+        lastDecisionRefresh = 0;
+        if (canvas.Data != null && source != null) UpdatePanels();
     }
     void UpdateInspector(Frame f)
     {
@@ -261,7 +254,11 @@ internal sealed class MainForm : Form
             Value(x,"м"),Value(y,"м"),$"{((car.Angle-(canvas.Vertical?90:0))%360+360)%360:F1}°",
             f.Steering.HasValue ? $"{car.Wheels:F1}°" : "—",f.Moving?.ToString()??"—",f.Report.Candidates.Length.ToString(),
             f.Sensors.Length==0?"—":f.Sensors.Length.ToString(),Value(f.Closest,"м")];
-        for (int i = 0; i < metrics.Length; i++) metrics[i].Text = values[i];
+        if (selectedPage == 1)
+            for (int i = 0; i < metrics.Length; i++)
+                if (metrics[i].Text != values[i]) metrics[i].Text = values[i];
+        if (selectedPage == 2)
+        {
         diagram.Data = f; diagram.Invalidate();
         sensorState.Text = $"Дальность обзора   {current.Start.SensorRange:F1} м\nДо препятствия   {values[^1]}";
         readings.Text = f.Sensors.Length == 0 ? "Нет данных отдельных датчиков" : "";
@@ -291,11 +288,25 @@ internal sealed class MainForm : Form
             };
         }
         sensorRows.ResumeLayout(true);
+        }
+        if (selectedPage != 3 || running && Environment.TickCount64 - lastDecisionRefresh < 650) return;
+        lastDecisionRefresh = Environment.TickCount64;
+        pages[3].SuspendLayout();
+        try
+        {
         connection.Text = f.Expert == null ? "Экспертная система не подключена" : "Подключена";
         connection.ForeColor = f.Expert == null ? Theme.Muted : Color.SeaGreen;
         if (f.Expert != null && source is ExpertSource) connection.Text = "Подключена   ·   прямое нечёткое рассуждение";
         var data = Summaries.Values(f.Expert);
-        for (int i = 0; i < decisions.Length; i++) decisions[i].Text = data[i];
+        for (int i = 0; i < decisions.Length; i++)
+        {
+            string value = data[i];
+            // Полное объяснение доступно в отдельном окне «Цепочка вывода».
+            if (value.Length > 420) value = value[..420] + "…";
+            if (decisions[i].Text != value) decisions[i].Text = value;
+        }
+        }
+        finally { pages[3].ResumeLayout(true); }
     }
     void Layer(string name, bool enabled)
     {
@@ -333,11 +344,20 @@ internal sealed class MainForm : Form
     }
     bool CanSimulate()
     {
+        if (canvas.Data?.Completed == true) return false;
         if (source is ExpertSource) return true;
         return source is not Preview p || p.CanAdvance && current.Road.Traffic.Dynamic;
     }
     void Run(bool on)
     {
+        if (canvas.Data?.Completed == true)
+        {
+            running = false; carry = TimeSpan.Zero; watch.Restart();
+            play.Text = "Завершено";
+            state.Text = canvas.Data.Expert?.Goal == "Подходящих мест нет" ? "Мест нет" : "Готово";
+            state.ForeColor = Color.SeaGreen;
+            return;
+        }
         running = on; watch.Restart();
         play.Text = on ? "Ⅱ  Пауза" : elapsed == TimeSpan.Zero ? "▶  Старт" : "▶  Продолжить";
         state.Text = !CanSimulate() ? "Просмотр" : on ? "В работе" : elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
@@ -349,10 +369,15 @@ internal sealed class MainForm : Form
         {
             carry += watch.Elapsed * rate; watch.Restart();
             var quantum = TimeSpan.FromMilliseconds(50);
-            int steps = 0;
-            while (running && carry >= quantum && steps++ < 40)
+            // Один кадр на проход таймера. Физика внутри Sample по-прежнему
+            // выполняет каждый шаг в 50 мс, даже при ускорении.
+            if (carry > TimeSpan.FromMilliseconds(500)) carry = TimeSpan.FromMilliseconds(500);
+            int steps = Math.Min(5, (int)(carry.Ticks / quantum.Ticks));
+            if (steps > 0)
             {
-                carry -= quantum; Advance(quantum);
+                var batch = TimeSpan.FromTicks(steps * quantum.Ticks);
+                carry -= batch;
+                Advance(batch);
             }
         }
         canvas.Animate();
@@ -360,6 +385,7 @@ internal sealed class MainForm : Form
     }
     void Advance(TimeSpan dt)
     {
+        if (canvas.Data.Completed) return;
         var old = canvas.Data;
         Frame f;
         try { f = source.Sample(dt); }
@@ -369,7 +395,7 @@ internal sealed class MainForm : Form
             Log("Ошибка модуля · " + ex.Message);
             return;
         }
-        elapsed += dt; canvas.Seconds = elapsed.TotalSeconds;
+        elapsed += f.AdvancedTime ?? dt; canvas.Seconds = elapsed.TotalSeconds;
         if (f.Event != null) Log(f.Event);
         if (f.Report.Candidates.Any(c => c.AccessChanged)) Log("Изменился доступ во второй ряд");
         bool expertChanged = false;
@@ -382,17 +408,22 @@ internal sealed class MainForm : Form
         {
             var ids = f.Others.Select(x => x.Id).ToHashSet();
             int removed = old.Others.Count(b => !ids.Contains(b.Id));
-            Log($"Въезд +{ids.Count - old.Others.Length + removed}   ·   выезд −{removed}   ·   всего {ids.Count}");
+            int added = ids.Count - old.Others.Length + removed;
+            if (added != 0 || removed != 0)
+                Log($"Въезд +{added}   ·   выезд −{removed}   ·   всего {ids.Count}");
         }
-        if (source is not Preview || expertChanged || !old.Others.SequenceEqual(f.Others) || old.Driver != f.Driver)
+        if (f.Completed || source is not Preview || expertChanged || !old.Others.SequenceEqual(f.Others) || old.Driver != f.Driver)
         {
-            canvas.ShowFrame(f, running ? dt.TotalMilliseconds / rate : 0);
-            UpdatePanels();
+            canvas.ShowFrame(f, running && !f.Completed ? dt.TotalMilliseconds / rate : 0);
+            if (f.Completed) Run(false);
+            if (!running || f.Completed || Environment.TickCount64 - lastPanelRefresh >= 200)
+                UpdatePanels();
         }
         else
         {
             clock.Text = elapsed.ToString(@"hh\:mm\:ss\.f");
-            if (tracked != null) ShowPlaces(f);
+            if (tracked != null && selectedPage == 0 && Environment.TickCount64 - lastPanelRefresh >= 200)
+                UpdatePanels();
         }
     }
     RowCandidate[] displayed = [];
@@ -479,6 +510,7 @@ internal sealed class MainForm : Form
     }
     void UpdatePanels()
     {
+        lastPanelRefresh = Environment.TickCount64;
         var f = canvas.Data;
         dash.UpdateData(f, current);
         UpdateInspector(f);
@@ -491,11 +523,21 @@ internal sealed class MainForm : Form
             : $"{source.Status}   ·   {f.Phase}";
         status.Text = mode;
         play.Enabled = step.Enabled = speeds.Enabled = active;
-        if (!active) state.Text = "Просмотр"; else if (!running) state.Text = elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
+        if (f.Completed)
+        {
+            state.Text = f.Expert?.Goal == "Подходящих мест нет" ? "Мест нет" : "Готово";
+            play.Text = "Завершено";
+            state.ForeColor = Color.SeaGreen;
+        }
+        else if (!active) state.Text = "Просмотр"; else if (!running)
+        {
+            state.Text = elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
+            play.Text = elapsed == TimeSpan.Zero ? "▶  Старт" : "▶  Продолжить";
+        }
         scenario.Text = presets[index] + "   ▾";
         positionTitle.Text = $"Позиция авто   {f.Driver.X:F1} м";
-        slider.Enabled = preview;
-        ShowPlaces(f);
+        slider.Enabled = preview && !f.Completed;
+        if (selectedPage == 0) ShowPlaces(f);
         info.Text = $"{current.Road.Length} м   ·   {(current.Road.Rows == 1 ? "Один ряд" : "Два ряда")}";
     }
     void Log(string msg)
@@ -509,33 +551,6 @@ internal sealed class MainForm : Form
         using var form = new Form { Text = "Журнал событий и решений", MinimumSize = new(365, 255), ClientSize = new(635, 480), Padding = new Padding(18, 16, 18, 16), BackColor = Color.White, StartPosition = FormStartPosition.CenterParent };
         var box = new RichTextBox { Dock = DockStyle.Fill, ForeColor = Theme.Ink, ReadOnly = true, BackColor = Color.White, BorderStyle = BorderStyle.None, Text = string.Join("\n\n", log), DetectUrls = false };
         form.Controls.Add(box); form.ShowDialog(this);
-    }
-    void Inject(string action)
-    {
-        if (source is not ExpertSource expert) return;
-        Run(false);
-        try
-        {
-            string? message = action switch
-            {
-                "intercept" => expert.InterceptSpot(),
-                "obstacle" => expert.InjectObstacle(),
-                "clear" => ClearInjected(expert),
-                _ => null
-            };
-            if (message != null) Log(message);
-            else if (action == "intercept") Log("Нет выбранной цели для перехвата — сначала дождитесь выбора места экспертом");
-            var f = expert.Sample(TimeSpan.Zero);
-            if (f.Event != null) Log(f.Event);
-            canvas.ShowFrame(f);
-            UpdatePanels();
-        }
-        catch (Exception ex) { Log("Ошибка события · " + ex.Message); }
-    }
-    static string ClearInjected(ExpertSource expert)
-    {
-        expert.ClearInjected();
-        return "Помехи убраны — эксперт пересматривает обстановку";
     }
     void Inference()
     {
@@ -627,33 +642,26 @@ internal sealed class MainForm : Form
         updating = false;
     }
     bool CanReplace() => !edited || MessageBox.Show(this, "Заменить карту? Несохранённые изменения пропадут.", "Смена сценария", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
-    void NewRoad() { if (CanReplace()) LoadScene(current with { Road = current.Road with { Seed = Random.Shared.Next() }, Objects = null }, 7); }
+    void NewRoad()
+    {
+        if (!CanReplace()) return;
+        var random = index == DemoScenarios.RandomIndex
+            ? current with { Road = current.Road with { Seed = Random.Shared.Next() }, Objects = null, Script = ScenarioEvent.None }
+            : DemoScenarios.Create(DemoScenarios.RandomIndex);
+        LoadScene(random, DemoScenarios.RandomIndex);
+    }
     void Preset(int i)
     {
-        var s = Scenario.Default;
         if (!CanReplace()) return;
-        var settings = i switch
+        var s = DemoScenarios.Create(i);
+        if (i == DemoScenarios.CustomIndex)
         {
-            1 => new Settings(1, Dynamic: false),
-            3 => new Settings(),
-            4 => new Settings(.6, .45, .25, 2),
-            6 => new Settings(1, 0, .4, 3),
-            _ => new Settings(Dynamic: false)
-        };
-        s = s with { Road = s.Road with { Traffic = settings, Rows = i == 3 ? 2 : 1 } };
-        if (i == 5) s = s with { Model = 11, Start = s.Start with { Size = new(6.5, 2.3, .5) } };
-        if (i == 2)
-        {
-            int[] models = [0, 1, 2, 9, 10, 11, 12];
-            double x = .5;
-            var cars = new List<Body>();
-            foreach (int m in models)
-            {
-                var size = Fleet.Sizes[m];
-                cars.Add(new($"M{m}", m, Fleet.Colors[cars.Count], x + size.L / 2, 7.25, size.L, size.W));
-                x += size.L + (m == 2 ? 7 : 1);
-            }
-            s = s with { Objects = cars.ToArray(), Road = s.Road with { Length = 48 } };
+            Run(false);
+            using var editor = new Editor(s, factory(s).Sample(TimeSpan.Zero));
+            if (editor.ShowDialog(this) != DialogResult.OK) return;
+            LoadScene(editor.Result with { Script = ScenarioEvent.None }, i);
+            edited = true;
+            return;
         }
         LoadScene(s, i);
     }
@@ -669,7 +677,7 @@ internal sealed class MainForm : Form
             next.Traffic.InitialOccupancy == current.Road.Traffic.InitialOccupancy)
         {
             edited = true; p.Configure(next.Traffic); canvas.Scene = current with { Road = next };
-            step.Text = $"Шаг +{next.Traffic.IntervalSeconds} с"; index = 7; UpdatePanels(); Log("Параметры движения обновлены"); return;
+            step.Text = $"Шаг +{next.Traffic.IntervalSeconds} с"; index = DemoScenarios.CustomIndex; UpdatePanels(); Log("Параметры движения обновлены"); return;
         }
         if (current.Objects != null && MessageBox.Show(this, "Заменить ручную карту сгенерированной?", "Окружение", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
         if (current.Objects == null && !CanReplace()) return;
@@ -679,13 +687,14 @@ internal sealed class MainForm : Form
         {
             Road = next,
             Objects = null,
+            Script = ScenarioEvent.None,
             Start = current.Start with
             {
                 X = Math.Clamp(current.Start.X, a.Width / 2, next.Length - a.Width / 2),
                 Y = Math.Clamp(current.Start.Y, a.Height / 2, next.Width - a.Height / 2)
             }
         };
-        LoadScene(updated, 7);
+        LoadScene(updated, DemoScenarios.CustomIndex);
         if (current == updated) edited = true;
     }
     void VehicleSettingsDialog()
@@ -715,7 +724,7 @@ internal sealed class MainForm : Form
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Проверка автомобиля"); }
         }
-        else LoadScene(next, 7);
+        else LoadScene(next, DemoScenarios.CustomIndex);
     }
     void Edit()
     {
@@ -723,8 +732,8 @@ internal sealed class MainForm : Form
         using var editor = new Editor(current, canvas.Data);
         if (editor.ShowDialog(this) == DialogResult.OK && editor.Result != current)
         {
-            var next = editor.Result with { Vertical = canvas.Vertical };
-            LoadScene(next, 7, keepTarget: true);
+            var next = editor.Result with { Vertical = canvas.Vertical, Script = ScenarioEvent.None };
+            LoadScene(next, DemoScenarios.CustomIndex, keepTarget: true);
             if (current == next) edited = true;
         }
     }
@@ -747,7 +756,7 @@ internal sealed class MainForm : Form
             var loaded = document.RootElement.TryGetProperty("Vehicle", out _)
                 ? Scenario.FromLogic(Parking.Logic.World.Scenario.Load(file.FileName))
                 : JsonSerializer.Deserialize<Scenario>(json) ?? throw new InvalidDataException("Пустой сценарий");
-            LoadScene(loaded, 7);
+            LoadScene(loaded, DemoScenarios.CustomIndex);
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message); }
     }

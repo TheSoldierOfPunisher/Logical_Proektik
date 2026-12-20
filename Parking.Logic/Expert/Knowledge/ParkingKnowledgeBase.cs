@@ -33,7 +33,7 @@ public static class ParkingKnowledgeBase
             Explanation: "Место пригодно, а его оценка среды (запас + близость) высока."));
 
         rules.Add(new("R03", "Появление выбора", Evaluation,
-            [P(Predicates.Chosen, 0.1, M)],
+            [P(Predicates.Chosen, 0.05, M)],
             P(Predicates.HasChoice), Strength: 1.0,
             Explanation: "Выбрано хотя бы одно место — цель поиска достигнута."));
 
@@ -49,7 +49,7 @@ public static class ParkingKnowledgeBase
 
         // ── Слой 2. Выбор конфликтующих кандидатов (правила выбора) ─────────
         rules.Add(new("S01", "Удержание прежнего выбора", Selection,
-            [P(Predicates.Preferred, 0.5, M), P(Predicates.SelectedBefore, 0.5, M)],
+            [P(Predicates.Preferred, 0.05, M), P(Predicates.SelectedBefore, 0.5, M)],
             P(Predicates.Chosen, M), Priority: 20, Kind: RuleKind.Selection,
             Explanation: "Ранее выбранное место всё ещё пригодно — удерживаем его без смены цели."));
 
@@ -58,87 +58,110 @@ public static class ParkingKnowledgeBase
             P(Predicates.Chosen, M), Priority: 10, Kind: RuleKind.Selection,
             Explanation: "Из всех предпочтительных мест выбирается место с максимальной степенью принадлежности."));
 
+        rules.Add(new("S03", "Приоритет второго ряда", Selection,
+            [P(Predicates.Preferred, 0.05, M), P(Predicates.SecondRow, 0.5, M)],
+            P(Predicates.Chosen, M), Priority: 15, Kind: RuleKind.Selection,
+            Explanation: "Свободный второй ряд выбирается первым, если проверена траектория заезда без пересечений."));
+
         // ── Слой 3. Целевые состояния ────────────────────────────────────────
         rules.Add(new("G01", "Парковка завершена", Goal,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.InPlace, 0.9, M), C(Predicates.Aligned), P(Predicates.Stopped, 0.9)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.InPlace, 0.9, M), C(Predicates.Aligned), P(Predicates.Stopped, 0.9)],
             P(Predicates.Goal, "завершено", M), Priority: 100,
             Explanation: "Автомобиль целиком в выбранном месте, курс выровнен, скорость погашена."));
 
         rules.Add(new("G02", "Стоп из-за препятствия", Goal,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.ObstacleOnPath, 0.5)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.ObstacleOnPath, 0.5)],
             P(Predicates.Goal, "стоп_препятствие", M), Priority: 95,
             Explanation: "На планируемой траектории обнаружено препятствие — нужна безопасная остановка."));
 
+        rules.Add(new("G07", "Коррекция в парковочном месте", Goal,
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.ParkingCorrection, 0.5, M)],
+            P(Predicates.Goal, "выравнивание", M), Priority: 96,
+            Explanation: "Кузов почти встал в место. Выполняем проверенную коррекцию положения и курса."));
+
         rules.Add(new("G03", "Остановка в месте", Goal,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.InPlace, 0.9, M), C(Predicates.Aligned), N(Predicates.Stopped)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.InPlace, 0.9, M), C(Predicates.Aligned), N(Predicates.Stopped)],
             P(Predicates.Goal, "остановка", M), Priority: 90,
             Explanation: "Место достигнуто и курс выровнен, остаётся погасить скорость."));
 
         rules.Add(new("G04", "Выравнивание в месте", Goal,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.InPlace, 0.9, M), N(Predicates.Aligned)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.InPlace, 0.9, M), N(Predicates.Aligned)],
             P(Predicates.Goal, "выравнивание", M), Priority: 85,
             Explanation: "Автомобиль в границах места, но курс не выровнен."));
 
         rules.Add(new("G05", "Заезд в выбранное место", Goal,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.EntryStarted, 0.5), N(Predicates.InPlace, 0.9, M)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.EntryStarted, 0.5), N(Predicates.InPlace, 0.9, M)],
             P(Predicates.Goal, "заезд", M), Priority: 80,
             Explanation: "Точка старта достигнута — выполняется заезд задним ходом."));
 
         rules.Add(new("G06", "Подъезд к месту", Goal,
-            [P(Predicates.Chosen, 0.5, M), N(Predicates.EntryStarted), N(Predicates.InPlace, 0.9, M)],
+            [P(Predicates.Chosen, 0.05, M), N(Predicates.EntryStarted), N(Predicates.InPlace, 0.9, M)],
             P(Predicates.Goal, "подъезд", M), Priority: 70,
             Explanation: "Место выбрано, нужно подъехать к точке начала манёвра."));
 
         rules.Add(new("G10", "Поиск свободного места", Goal,
-            [N(Predicates.HasChoice)],
+            [N(Predicates.HasChoice, 0.05)],
             P(Predicates.Goal, "поиск", "-"), Priority: 1,
             Explanation: "Нет пригодных мест в зоне обзора — цель состоит в поиске."));
 
         // ── Слой 4. Выбор манёвра (исключающие правила по приоритету) ────────
         rules.Add(new("M01", "Аварийная остановка", Manoeuvre,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.ObstacleOnPath, 0.5)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.ObstacleOnPath, 0.5)],
             P(Predicates.Manoeuvre, M, "стоп_препятствие"), Priority: 100,
             Explanation: "Препятствие на траектории отменяет движение: торможение до выяснения обстановки."));
 
+        rules.Add(new("M11", "Финальная коррекция", Manoeuvre,
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.ParkingCorrection, 0.5, M)],
+            P(Predicates.Manoeuvre, M, "коррекция_в_месте"), Priority: 101,
+            Explanation: "Направление движения выбирается по свободному запасу перед машиной и позади неё."));
+
         rules.Add(new("M02", "Завершение манёвра", Manoeuvre,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.InPlace, 0.9, M), C(Predicates.Aligned), P(Predicates.Stopped, 0.9)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.InPlace, 0.9, M), C(Predicates.Aligned), P(Predicates.Stopped, 0.9)],
             P(Predicates.Manoeuvre, M, "завершено"), Priority: 90,
             Explanation: "Все условия успешной парковки выполнены."));
 
         rules.Add(new("M03", "Остановка и фиксация", Manoeuvre,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.InPlace, 0.9, M), C(Predicates.Aligned), N(Predicates.Stopped)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.InPlace, 0.9, M), C(Predicates.Aligned), N(Predicates.Stopped)],
             P(Predicates.Manoeuvre, M, "остановка"), Priority: 85,
             Explanation: "Автомобиль встал в место ровно — включаем тормоз."));
 
         rules.Add(new("M04", "Выравнивание кузова", Manoeuvre,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.InPlace, 0.9, M), N(Predicates.Aligned)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.InPlace, 0.9, M), N(Predicates.Aligned)],
             P(Predicates.Manoeuvre, M, "выравнивание"), Priority: 80,
             Explanation: "Нужно довернуть кузов до курса парковочного ряда."));
 
         rules.Add(new("M05", "Выравнивание рулём влево", Manoeuvre,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.FirstArcDone, 0.5), N(Predicates.InPlace, 0.9, M)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.FirstArcDone, 0.5), N(Predicates.InPlace, 0.9, M)],
             P(Predicates.Manoeuvre, M, "выравнивание_влево"), Priority: 75,
             Explanation: "Первая дуга пройдена — задним ходом с рулём влево выравниваем автомобиль в ряд."));
 
         rules.Add(new("M06", "Заезд задним ходом с рулём вправо", Manoeuvre,
-            [P(Predicates.Chosen, 0.5, M), P(Predicates.EntryStarted, 0.5), N(Predicates.FirstArcDone, 0.5)],
+            [P(Predicates.Chosen, 0.05, M), P(Predicates.EntryStarted, 0.5), N(Predicates.FirstArcDone, 0.5)],
             P(Predicates.Manoeuvre, M, "заезд_вправо"), Priority: 70,
             Explanation: "Точка старта достигнута — задним ходом с рулём вправо заводим корму в промежуток."));
 
         rules.Add(new("M07", "Подъезд вперёд к точке старта", Manoeuvre,
-            [P(Predicates.Chosen, 0.5, M), N(Predicates.EntryStarted), C(Predicates.StartAhead)],
+            [P(Predicates.Chosen, 0.05, M), N(Predicates.EntryStarted), C(Predicates.StartAhead)],
             P(Predicates.Manoeuvre, M, "подъезд_вперёд"), Priority: 60,
             Explanation: "Точка начала заезда впереди — двигаемся к ней передним ходом."));
 
         rules.Add(new("M08", "Подъезд задним ходом к точке старта", Manoeuvre,
-            [P(Predicates.Chosen, 0.5, M), N(Predicates.EntryStarted), C(Predicates.StartBehind)],
+            [P(Predicates.Chosen, 0.05, M), N(Predicates.EntryStarted), C(Predicates.StartBehind)],
             P(Predicates.Manoeuvre, M, "подъезд_назад"), Priority: 60,
             Explanation: "Точка начала заезда позади — подаём автомобиль к ней задним ходом."));
 
         rules.Add(new("M09", "Ожидание места", Manoeuvre,
-            [N(Predicates.HasChoice)],
+            [N(Predicates.HasChoice, 0.05), N(Predicates.SearchClear), N(Predicates.SearchReverse)],
             P(Predicates.Manoeuvre, "-", "ожидание"), Priority: 5,
             Explanation: "Пригодных мест нет — автомобиль остаётся неподвижным."));
+        rules.Add(new("M10", "Обследование улицы", Manoeuvre,
+            [N(Predicates.HasChoice, 0.05), C(Predicates.SearchClear)],
+            P(Predicates.Manoeuvre, "-", "поиск_вперёд"), Priority: 6,
+            Explanation: "Впереди есть необследованный участок и безопасный путь к нему."));
+        rules.Add(new("M12", "Повторное обследование улицы", Manoeuvre,
+            [N(Predicates.HasChoice, 0.05), C(Predicates.SearchReverse)],
+            P(Predicates.Manoeuvre, "-", "поиск_назад"), Priority: 6,
+            Explanation: "Автомобиль обследует улицу в обратном направлении, поскольку обстановка меняется."));
 
         // ── Слой 5. Формирование режима управления ──────────────────────────
         AddMode(rules, "C01", "подъезд_вперёд", "вперёд_к_старту", "Движение вперёд к точке старта с рулём по курсу.");
@@ -150,6 +173,9 @@ public static class ParkingKnowledgeBase
         AddMode(rules, "C07", "завершено", "парковка", "Стояночный тормоз, передача Park.");
         AddMode(rules, "C08", "стоп_препятствие", "аварийный_стоп", "Экстренное торможение и удержание.");
         AddMode(rules, "C09", "ожидание", "ожидание", "Ожидание без движения.");
+        AddMode(rules, "C10", "поиск_вперёд", "поиск_вперёд", "Медленное движение вперёд для обследования улицы.");
+        AddMode(rules, "C11", "коррекция_в_месте", "коррекция_в_месте", "Малая скорость и подруливание в свободную сторону.");
+        AddMode(rules, "C12", "поиск_назад", "поиск_назад", "Безопасное движение задним ходом для повторного обследования.");
 
         return new KnowledgeBase(rules, [Predicates.Chosen, Predicates.Goal, Predicates.Manoeuvre, Predicates.ControlMode]);
     }

@@ -22,15 +22,16 @@ public sealed class ManoeuvrePlanner
     public ManoeuvrePlanner(VehicleSize size, double maxSpeed)
     {
         Wheelbase = Math.Max(0.5, size.Length * 0.6);
-        CruiseSpeed = Math.Clamp(maxSpeed * 0.2, 0.3, 1.4);
-        SlowSpeed = Math.Clamp(maxSpeed * 0.08, 0.15, 0.55);
+        CruiseSpeed = Math.Min(maxSpeed, Math.Clamp(maxSpeed * 0.2, 0.3, 1.4));
+        SlowSpeed = Math.Min(maxSpeed * 0.5, Math.Clamp(maxSpeed * 0.08, 0.15, 0.55));
     }
 
     public PlannedTrajectory Plan(VehiclePose pose, VehicleSettings settings, SpotTarget target,
         IReadOnlyList<ExpertObstacle>? obstacles = null, PlanBounds? bounds = null)
     {
         var gap = target.Bounds;
-        double targetY = gap.Y + gap.Height / 2;
+        double targetY = gap.Y + gap.Height / 2 -
+            Math.Min(target.Row == 2 ? .23 : .15, Math.Max(0, (gap.Height - settings.Size.Width) / 3));
         double approachY = settings.Y;
         if (approachY <= 0.05 || approachY >= gap.Y - 0.25)
             approachY = Math.Max(0.2, gap.Y - 1.5);
@@ -38,7 +39,7 @@ public sealed class ManoeuvrePlanner
 
         // Дуги должны помещать кузов в ряд и не требовать руля больше допустимого.
         double minRadius = Wheelbase / Math.Tan(Geometry.Rad(68.0));
-        double radius = Math.Max(0.8, settings.TurningRadius);
+        double radius = Math.Max(0.8, settings.TurningRadius * (target.Row == 2 ? 1.4 : 1));
         if (dY > 0.05 && dY > 1.9 * radius) radius = dY / 1.9;
         radius = Math.Max(radius, minRadius);
         if (dY > 0.05 && dY > 1.9 * radius) radius = dY / 1.9;
@@ -79,7 +80,7 @@ public sealed class ManoeuvrePlanner
                 if (hits < bestHits)
                 {
                     bestHits = hits;
-                    bestFeasible = plan with { Feasible = true };
+                    bestFeasible = plan with { Feasible = true, CollisionFree = hits == 0 };
                 }
                 if (hits == 0) clean = plan with { Feasible = true };
                 return;
@@ -87,7 +88,7 @@ public sealed class ManoeuvrePlanner
             if (hard < bestHard)
             {
                 bestHard = hard;
-                bestInfeasible = plan with { Feasible = false };
+                bestInfeasible = plan with { Feasible = false, CollisionFree = hits == 0 };
             }
         }
 
@@ -117,7 +118,7 @@ public sealed class ManoeuvrePlanner
         if (bestInfeasible != null) return bestInfeasible;
         var fallback = Build(pose, settings, target,
             Math.Clamp(centerX, feasibleMinX, feasibleMaxX), approachY, radius, bounds);
-        return fallback with { Feasible = false };
+        return fallback with { Feasible = false, CollisionFree = false };
     }
 
     private static int HardViolationCount(PlannedTrajectory plan, VehicleSize size, PlanBounds? bounds)
@@ -166,7 +167,8 @@ public sealed class ManoeuvrePlanner
         double targetX, double approachY, double radius, PlanBounds? bounds)
     {
         var gap = target.Bounds;
-        double targetY = gap.Y + gap.Height / 2;
+        double targetY = gap.Y + gap.Height / 2 -
+            Math.Min(target.Row == 2 ? .23 : .15, Math.Max(0, (gap.Height - settings.Size.Width) / 3));
         double dY = targetY - approachY;
 
         var points = new List<PathPoint>();

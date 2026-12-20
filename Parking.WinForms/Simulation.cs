@@ -12,6 +12,8 @@ internal record Body(string Id, int Model, int Tint, double X, double Y, double 
     {
         get
         {
+            if (Angle % 90 != 0)
+                return new TrafficPose(X, Y, Length, Width, Angle).Bounds;
             var sideways = Angle % 180 != 0;
             double w = sideways ? Width : Length, h = sideways ? Length : Width;
             return new(X - w / 2, Y - h / 2, w, h);
@@ -34,9 +36,10 @@ internal record Decision(string Goal, Area? Target, string Reason, string[] Fact
 internal record Frame(Body Driver, Body[] Others, RoadReport Report, Sensor[] Sensors, Route[] Paths,
     PointF[][] Hulls, Body? Finish = null, Decision? Expert = null, double? Speed = null,
     double? Steering = null, double? Acceleration = null, double? Distance = null, double? Closest = null,
-    int? Moving = null, string? Phase = null, string? Direction = null, string? Event = null, Area[]? Observed = null);
+    int? Moving = null, string? Phase = null, string? Direction = null, string? Event = null, Area[]? Observed = null,
+    bool Completed = false, TimeSpan? AdvancedTime = null);
 internal record Scenario(RoadOptions Road, VehicleSettings Start, int Model, int Tint, Body[]? Objects = null,
-    bool DynamicObjects = false, bool Vertical = false)
+    bool DynamicObjects = false, bool Vertical = false, ScenarioEvent Script = ScenarioEvent.None)
 {
     public static Scenario Default => new(new(36, 6, 2.5, 2, new()), new(new(4.6, 1.8, .5), 10, 4.4, Heading.East, 14, 5, 10), 3, 0x1675ed);
     public static Scenario FromLogic(Parking.Logic.World.Scenario source)
@@ -84,6 +87,7 @@ internal class Preview : ISource, ISensorSystem
     protected readonly ISensorSystem sensor;
     protected RoadAnalyzer analyzer;
     protected readonly ParkingRoad? road;
+    protected readonly ITrafficPhysics? trafficPhysics;
     protected Scenario scene;
     protected readonly Map[] maps;
     protected readonly Dictionary<string, Body> initialBodies = [];
@@ -94,7 +98,8 @@ internal class Preview : ISource, ISensorSystem
     {
         scene = input;
         maps = input.Validate();
-        sensor = scans ?? new MockSensor();
+        sensor = scans ?? new Parking.Physics.RaySensor();
+        trafficPhysics = traffic;
         var o = input.Road;
         if (input.Objects == null)
             road = new(o.Length, o.Rows, o.Traffic, o.Seed, traffic, o.Width, o.LaneWidth);
@@ -117,8 +122,12 @@ internal class Preview : ISource, ISensorSystem
         box.Y + box.Height <= lane.Y + lane.Height + 1e-8;
     public bool CanAdvance => road != null;
     public SpotCheck CheckSpot(SpotTarget target) => analyzer.CheckSpot(target);
-    public void Configure(Settings settings) => road?.ConfigureTraffic(settings);
-    public IEnumerable<LaneScan> Scan(SensorPose pose, Map world)
+    public void Configure(Settings settings)
+    {
+        road?.ConfigureTraffic(settings);
+        scene = scene with { Road = scene.Road with { Traffic = settings } };
+    }
+    public virtual IEnumerable<LaneScan> Scan(SensorPose pose, Map world)
     {
         snapshot = world;
         return sensor.Scan(pose, world);

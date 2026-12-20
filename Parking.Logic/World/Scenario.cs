@@ -81,6 +81,7 @@ public record Scenario(RoadOptions Road, VehicleSettings Vehicle, bool Vertical,
             ["Несколько вариантов"] = Make([0, 12, 24, 31.5], single),
             ["Второй ряд перекрыт"] = Make(full, single),
             ["Частичный доступ"] = Make([0, 4.5, 9, 13.5, 27, 31.5], single),
+            ["Свободный второй ряд"] = Make([], [0, 4.5, 27, 31.5]),
             ["Слишком тесно"] = Make([0, 8, 16, 24, 31.5]),
             ["Частая смена машин"] = dynamicMap with
                 { Road = dynamicMap.Road with { Traffic = new Settings(.7, .65, .5, 2) } }

@@ -225,7 +225,7 @@ internal sealed class Canvas : Control
                 if (On("Точки манёвра")) foreach (var p in new[] { path.Points[0], path.Points[^1] })
                 { using var marker = new SolidBrush(c); g.FillEllipse(marker, p.X - .11f, p.Y - .11f, .22f, .22f); }
             }
-            if (On("Конечная позиция") && Data.Finish is Body end)
+            if (!Data.Completed && On("Конечная позиция") && Data.Finish is Body end)
             {
                 using var bmp = new Bitmap(320, 160);
                 using (var fg = Graphics.FromImage(bmp))

@@ -8,6 +8,6 @@ public readonly record struct Area(double X, double Y, double Width, double Heig
         Y < b.Y + b.Height && b.Y < Y + Height;
 }
 
-public record ParkedCar(string Id, Area Bounds);
+public record ParkedCar(string Id, Area Bounds, TrafficPose? Pose = null);
 public record Map(double Width, double Height, Area Lane, Area[] Obstacles, ParkedCar[] Cars);
 public record Change(long Tick, string Id, bool Occupied);

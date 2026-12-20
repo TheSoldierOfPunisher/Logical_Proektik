@@ -11,8 +11,9 @@ public sealed class ParkingRoad
     private readonly ITrafficPhysics? physics;
     private TimeSpan remainder;
     private TrafficRequest? active;
-    private Area? moving;
+    private TrafficFrame? moving;
     public string Status { get; private set; } = "Ожидание заявки";
+    public bool TrafficMoving => active != null;
 
     public ParkingRoad(double length, int count, Settings settings, int seed, ITrafficPhysics? physics = null, double roadWidth = 6, double laneWidth = 2.5)
     {
@@ -52,6 +53,28 @@ public sealed class ParkingRoad
     public ParkedCar[][] SnapshotCars() => rows.Select(r => r.Snapshot().Cars).ToArray();
 
     public Area[] Lanes => rows.Select(r => r.Snapshot().Lane).ToArray();
+
+    // Заданное событие использует тот же физический исполнитель, что и случайный трафик.
+    public bool TrySchedule(TrafficRequest request)
+    {
+        if (active != null || physics == null || request.Row < 1 || request.Row > rows.Length) return false;
+        var maps = rows.Select(r => r.Snapshot()).ToArray();
+        var row = maps[request.Row - 1];
+        var car = request.Car;
+        if (request.Arriving)
+        {
+            var b = car.Bounds;
+            if (b.Width <= 0 || b.Height <= 0 || b.X < row.Lane.X || b.Y < row.Lane.Y ||
+                b.X + b.Width > row.Lane.X + row.Lane.Width || b.Y + b.Height > row.Lane.Y + row.Lane.Height ||
+                row.Cars.Any(c => c.Id == car.Id || c.Bounds.Overlaps(b)) || row.Obstacles.Any(b.Overlaps)) return false;
+        }
+        else if (!row.Cars.Contains(car)) return false;
+        if (options.CheckAccess && request.Row == 2 && !DirectAccess(maps[0], car.Bounds)) return false;
+        if (!physics.TryStart(request, maps)) return false;
+        active = request;
+        Status = request.Arriving ? "Заданный въезд · в движении" : "Заданный выезд · в движении";
+        return true;
+    }
 
     internal static bool DirectAccess(Map front, Area target)
     {
@@ -113,7 +136,7 @@ public sealed class ParkingRoad
         var frame = physics!.Step(elapsed);
         if (!frame.Complete)
         {
-            moving = frame.Bounds;
+            moving = frame;
             return;
         }
         var map = rows[^1].Snapshot();
@@ -133,8 +156,8 @@ public sealed class ParkingRoad
         var cars = maps.SelectMany((m, i) => m.Cars
             .Where(c => moving == null || active!.Row != i + 1 || active.Car != c)
             .Select(c => c with { Id = $"{i+1}:{c.Id}" })).ToArray();
-        if (moving is Area bounds)
-            cars = [.. cars, new ParkedCar($"{active!.Row}:{active.Car.Id}", bounds)];
+        if (moving is TrafficFrame frame)
+            cars = [.. cars, new ParkedCar($"{active!.Row}:{active.Car.Id}", frame.Bounds, frame.Pose)];
         return maps.Select(m => sensor.Scan(pose, m with { Height = maps[^1].Height, Cars = cars }).ToArray()).ToArray();
     }
 }
