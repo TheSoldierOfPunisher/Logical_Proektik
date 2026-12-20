@@ -1,0 +1,116 @@
+using Parking.Logic.Analysis;
+
+namespace Parking.WinForms;
+
+internal record Body(string Id, int Model, int Tint, double X, double Y, double Length, double Width,
+    double Angle = 0, bool Barrier = false, double Wheels = 0, bool Brake = false,
+    bool Reverse = false, int Signal = 0)
+{
+    public PointF Center => new((float)X, (float)Y);
+    // Only the axis-aligned editor exports Area. Live bodies use continuous angles.
+    public Area Box
+    {
+        get
+        {
+            var sideways = Angle % 180 != 0;
+            double w = sideways ? Width : Length, h = sideways ? Length : Width;
+            return new(X - w / 2, Y - h / 2, w, h);
+        }
+    }
+    public Body Blend(Body next, double t) => next with
+    {
+        X = X + (next.X - X) * t,
+        Y = Y + (next.Y - Y) * t,
+        Angle = Angle + Math.IEEERemainder(next.Angle - Angle, 360) * t,
+        Wheels = Wheels + (next.Wheels - Wheels) * t
+    };
+}
+internal enum Reading { Clear, Safe, Near, Danger }
+internal record Sensor(string Id, PointF Origin, PointF Limit, PointF[] Field, PointF? Hit, double? Metres, Reading State);
+internal record Route(PointF[] Points, bool Planned, bool Reverse, bool Unsafe, PointF[] Envelope);
+internal record Decision(string Goal, Area? Target, string Reason, string[] Facts, string[] Rules,
+    string Inference, string Manoeuvre, string Commands, string Stop, string Replan, string Change,
+    string Result, Dictionary<string, double> Membership);
+internal record Frame(Body Driver, Body[] Others, RoadReport Report, Sensor[] Sensors, Route[] Paths,
+    PointF[][] Hulls, Body? Finish = null, Decision? Expert = null, double? Speed = null,
+    double? Steering = null, double? Acceleration = null, double? Distance = null, double? Closest = null,
+    int? Moving = null, string? Phase = null, string? Direction = null, string? Event = null, Area[]? Observed = null);
+internal record Scenario(RoadOptions Road, VehicleSettings Start, int Model, int Tint, Body[]? Objects = null)
+{
+    public static Scenario Default => new(new(36, 6, 2.5, 2, new()), new(new(4.6, 1.8, .5), 10, 4.4, Heading.East, 14, 5, 10), 3, 0x1675ed);
+    public Body Driver => new("Я", Model, Tint, Start.X, Start.Y, Start.Size.Length, Start.Size.Width, 90 * ((int)Start.Direction - 1));
+    public Area Lane(int index) => new(0, Road.Width + Road.LaneWidth * index, Road.Length, Road.LaneWidth);
+    public double Across => Road.Width + Road.Rows * Road.LaneWidth;
+
+    public Map[] Validate()
+    {
+        if (Road.Length is < 16 or > 200 || Road.Rows is < 1 or > 2 || Road.Width is < 3 or > 16 ||
+            Road.LaneWidth is < 2 or > 5 || Road.Seed < 0 || Road.Traffic.IntervalSeconds is < 1 or > 300 ||
+            Start.Size.Length is < 1 or > 15 || Start.Size.Width is < .5 or > 6 || Start.Size.EndMargin is < 0 or > 5 ||
+            Start.SensorRange is < 1 or > 50 || Start.MaxSpeed is < .1 or > 100 || Start.TurningRadius is < .1 or > 100 ||
+            !Enum.IsDefined(Start.Direction) || Model < 0 || Model >= Fleet.Names.Length ||
+            Objects is { Length: > 1000 } || Objects?.Any(b => b.Model < 0 || b.Model >= Fleet.Names.Length ||
+                b.Id == "Я" || b.Angle is not (0 or 90 or 180 or 270) || b.Length is < .1 or > 15 || b.Width is < .1 or > 6) == true)
+            throw new InvalidDataException("Проверьте параметры сценария.");
+        var cars = Objects?.Where(b => !b.Barrier).Select(b => new ParkedCar(b.Id, b.Box)).ToArray() ?? [];
+        Area[] obstacles = Objects?.Where(b => b.Barrier).Select(b => b.Box).ToArray() ?? [];
+        Map map = new(Road.Length, Across, new(0, Road.Width, Road.Length, Across - Road.Width), obstacles, cars);
+        Map Check(Map m) => new WorldMap(m, Road.Traffic, Road.Seed).Snapshot();
+        Check(new(Road.Length, Road.Width, new(0, 0, Road.Length, Road.Width), [], [new("Я", Driver.Box)]));
+        Check(map with { Obstacles = [.. obstacles, Driver.Box] });
+        return Enumerable.Range(0, Road.Rows).Select(i => map with { Lane = Lane(i) }).ToArray();
+    }
+}
+
+internal interface ISource
+{
+    Frame Sample(TimeSpan elapsed);
+    string Status { get; }
+}
+
+// ParkingRoad supplies actual world snapshots to ISensorSystem, even outside observed areas.
+internal sealed class Preview : ISource, ISensorSystem
+{
+    readonly ISensorSystem sensor;
+    RoadAnalyzer analyzer;
+    readonly ParkingRoad? road;
+    Scenario scene;
+    readonly Map[] maps;
+    Map snapshot = null!;
+    public string Status => road == null ? "Статичная карта" : "Пошаговое окружение";
+
+    public Preview(Scenario input, ISensorSystem? scans = null, ITrafficPhysics? traffic = null)
+    {
+        scene = input;
+        maps = input.Validate();
+        sensor = scans ?? new MockSensor();
+        var o = input.Road;
+        if (input.Objects == null) road = new(o.Length, o.Rows, o.Traffic, o.Seed, traffic, o.Width, o.LaneWidth);
+        analyzer = new(maps.Select(m => m.Lane).ToArray());
+    }
+    public void Configure(Settings settings) => road?.ConfigureTraffic(settings);
+    public IEnumerable<LaneScan> Scan(SensorPose pose, Map world)
+    {
+        snapshot = world;
+        return sensor.Scan(pose, world);
+    }
+    public void UpdateVehicle(Scenario next)
+    {
+        next.Validate();
+        scene = next;
+        Position = null;
+        analyzer = new(maps.Select(m => m.Lane).ToArray());
+    }
+    public double? Position;
+    public Frame Sample(TimeSpan elapsed)
+    {
+        road?.Advance(elapsed);
+        var car = scene.Driver with { X = Position ?? scene.Start.X };
+        var pose = new SensorPose(car.X, car.Y, scene.Start.SensorRange);
+        var scans = road?.Scan(this, pose) ?? maps.Select(m => Scan(pose, m).ToArray()).ToArray();
+        var report = analyzer.Observe(car.X, scene.Start.Size, scans);
+        var bodies = scene.Objects ?? [..snapshot.Cars.Select(Fleet.FromMap),
+            ..snapshot.Obstacles.Select((a,i)=>new Body($"O{i}",0,0,a.X+a.Width/2,a.Y+a.Height/2,a.Width,a.Height,Barrier:true))];
+        return new(car, bodies, report, [], [], [], Observed: scans.SelectMany(row => row).Select(s => s.Observed).ToArray());
+    }
+}
