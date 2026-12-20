@@ -7,6 +7,7 @@ using Parking.Logic.Expert.Inference;
 using Parking.Logic.Expert.Knowledge;
 using Parking.Logic.Expert.Planning;
 using Parking.Physics;
+using PhysicsCommand = Parking.Physics.ControlCommand;
 
 static void Check(bool ok, string name)
 {
@@ -17,33 +18,33 @@ static void Check(bool ok, string name)
 var physicsSettings = new VehicleSettings(new VehicleSize(4.5, 1.8, .5), 10, 10,
     Heading.East, 14, 5, 10);
 var movingCar = new VehiclePhysics(physicsSettings);
-movingCar.ApplyCommand(new ControlCommand { Acceleration = 2 });
+movingCar.ApplyCommand(new PhysicsCommand { Acceleration = 2 });
 movingCar.Step(1);
 Check(Math.Abs(movingCar.State.X - 12) < 1e-9 &&
     Math.Abs(movingCar.State.Speed - 2) < 1e-9 &&
     Math.Abs(movingCar.State.Distance - 2) < 1e-9 &&
     movingCar.State.Direction == MoveDirection.Forward, "Физика: движение и ускорение");
 
-movingCar.ApplyCommand(new ControlCommand { Brake = true });
+movingCar.ApplyCommand(new PhysicsCommand { Brake = true });
 movingCar.Step(.1);
 Check(movingCar.State.Speed == 0 && movingCar.State.Direction == MoveDirection.Stop,
     "Физика: торможение до остановки");
 
 var reversingCar = new VehiclePhysics(physicsSettings);
-reversingCar.ApplyCommand(new ControlCommand { Acceleration = 2, Reverse = true });
+reversingCar.ApplyCommand(new PhysicsCommand { Acceleration = 2, Reverse = true });
 reversingCar.Step(1);
 Check(Math.Abs(reversingCar.State.X - 8) < 1e-9 &&
     reversingCar.State.Direction == MoveDirection.Reverse, "Физика: задний ход");
 
 var turningCar = new VehiclePhysics(physicsSettings);
-turningCar.ApplyCommand(new ControlCommand { Acceleration = 2, Steering = 20 });
+turningCar.ApplyCommand(new PhysicsCommand { Acceleration = 2, Steering = 20 });
 turningCar.Step(1);
 Check(turningCar.State.Angle > 0 && turningCar.State.Wheels > 0,
     "Физика: поворот рулём");
 
 var physicsWorld = new PhysicsWorld();
 physicsWorld.AddVehicle("test", new VehiclePhysics(physicsSettings));
-physicsWorld.SetCommand("test", new ControlCommand { Acceleration = 2 });
+physicsWorld.SetCommand("test", new PhysicsCommand { Acceleration = 2 });
 physicsWorld.Update(1.0 / 60.0);
 Check(physicsWorld.GetState("test") is { Speed: > 0 }, "Физика: фиксированный шаг мира");
 
