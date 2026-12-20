@@ -10,9 +10,10 @@ internal static class Fleet
         var b = c.Bounds;
         var pose = c.Pose ?? new TrafficPose(b.X + b.Width / 2, b.Y + b.Height / 2, b.Width, b.Height);
         int n = c.Id.Aggregate(0, (h, v) => unchecked(h * 31 + v)) & int.MaxValue;
-        int model = pose.Length switch { < 4.15 => 2, < 4.5 => n % 2 == 0 ? 5 : 6, < 4.8 => 3, < 5 => n % 2 == 0 ? 4 : 7, _ => 8 };
+        int model = Array.IndexOf(Sizes, (pose.Length, pose.Width));
+        if (model < 0) model = pose.Length switch { < 4.15 => 2, < 4.5 => n % 2 == 0 ? 5 : 6, < 4.8 => 3, < 5 => n % 2 == 0 ? 4 : 7, _ => 8 };
         return new(c.Id, model, Colors[n % Colors.Length], pose.X, pose.Y, pose.Length, pose.Width,
-            Angle: pose.HeadingDegrees, Reverse: pose.Reverse);
+            Angle: pose.HeadingDegrees, Reverse: pose.Reverse, Wheels: pose.Wheels, Brake: pose.Brake);
     }
 
     public static void Draw(Graphics g, Body b, bool shadow, bool blink, Image? sprite = null)
@@ -57,7 +58,11 @@ internal static class Fleet
         else if (m < 2)
         {
             Box(0, 15, 28, 10, 5, black);
-            Box(73, 15, 27, 10, 5, black);
+            var front = g.Save();
+            g.TranslateTransform(86, 20);
+            g.RotateTransform((float)b.Wheels);
+            Box(-13, -5, 27, 10, 5, black);
+            g.Restore(front);
             Shade(10, 9, 71, 22, 10, dark, paint, dark);
             Box(15, 12, m == 0 ? 39 : 28, 16, 8, black);
             Box(68, 0, 4, 40, 2, black);
@@ -74,8 +79,19 @@ internal static class Fleet
             {
                 var wheel = g.Save();
                 g.TranslateTransform(x, y);
-                if (x == 81) g.RotateTransform((float)b.Wheels);
-                Box(-8, -2, 16, 4, 1, black);
+                if (x == 81)
+                {
+                    // Геометрия Аккермана: внутреннее колесо повёрнуто сильнее.
+                    double tangent = Math.Tan(b.Wheels * Math.PI / 180);
+                    double trackOffset = (y - 20) * b.Width / 40;
+                    double angle = Math.Atan2(tangent, 1 - trackOffset * tangent / (.6 * b.Length));
+                    // Рисунок нормирован на 100×40, компенсируем масштаб по осям.
+                    g.ScaleTransform(1, (float)(b.Length * .4 / b.Width));
+                    g.RotateTransform((float)(angle * 180 / Math.PI));
+                }
+                Box(-8, -2.6f, 16, 5.2f, 1, black);
+                Box(-6, -1.6f, 12, .55f, .2f, Theme.C(0x536171));
+                Box(-6, 1, 12, .55f, .2f, Theme.C(0x536171));
                 g.Restore(wheel);
             }
             float radius = m switch { 5 => 16, 7 or 10 or 11 => 4, 2 or 6 => 11, _ => 8 };

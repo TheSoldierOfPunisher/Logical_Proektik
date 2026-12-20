@@ -9,6 +9,13 @@ public sealed class VehiclePhysics
     private const int MaxTrajectory = 600;
     private readonly double _wheelbase;
     private double? _targetSpeed;
+    private double _acceleration, _requestedSteer;
+
+    public static double SteeringLimit(double wheelbase, double turningRadius) =>
+        Math.Min(70, Math.Atan(wheelbase / turningRadius) * 180 / Math.PI);
+
+    internal static double TurnWheels(double current, double target, double seconds) =>
+        current + Math.Clamp(target - current, -40 * seconds, 40 * seconds);
 
     public VehicleState State { get; private set; }
 
@@ -37,23 +44,21 @@ public sealed class VehiclePhysics
             Signal = 0,
             Direction = MoveDirection.Stop
         };
+        _requestedSteer = State.Steering;
         _trajectory.Add((State.X, State.Y));
     }
 
     public void ApplyCommand(ControlCommand cmd)
     {
-        double maxSteer = 70.0;
-        double steer = Math.Clamp(cmd.Steering, -maxSteer, maxSteer);
-        double accel = cmd.Brake ? -Math.Sign(State.Speed) * _settings.MaxSpeed * 2.0 : cmd.Acceleration;
-        if (cmd.Reverse && !cmd.Brake) accel = -Math.Abs(accel);
-        _targetSpeed = cmd.TargetSpeed is double speed
-            ? (cmd.Brake ? 0 : (cmd.Reverse ? -1 : 1) * Math.Clamp(speed, 0, _settings.MaxSpeed))
+        double limit = SteeringLimit(_wheelbase, _settings.TurningRadius);
+        _requestedSteer = Math.Clamp(cmd.Steering, -limit, limit);
+        _acceleration = cmd.Reverse ? -Math.Abs(cmd.Acceleration) : cmd.Acceleration;
+        _targetSpeed = cmd.Brake ? 0 : cmd.TargetSpeed is double speed
+            ? (cmd.Reverse ? -1 : 1) * Math.Clamp(speed, 0, _settings.MaxSpeed)
             : null;
 
         State = State with
         {
-            Steering = steer,
-            Acceleration = accel,
             Brake = cmd.Brake,
             Reverse = cmd.Reverse,
             Signal = cmd.Signal
@@ -64,29 +69,27 @@ public sealed class VehiclePhysics
     {
         if (dt <= 0) return;
 
-        double v = _targetSpeed ?? (State.Speed + State.Acceleration * dt);
-        if (State.Brake && (State.Speed == 0 || Math.Sign(v) != Math.Sign(State.Speed))) v = 0;
         double max = _settings.MaxSpeed;
-        v = Math.Clamp(v, -max * 0.5, max);
-        if (Math.Abs(v) < 1e-4) v = 0;
-
-        // TurningRadius ограничивает угол поворота
-        double L = _wheelbase;
-        double maxSteerByRadius = Math.Atan(L / _settings.TurningRadius) * 180.0 / Math.PI;
-        double steer = Math.Clamp(State.Steering, -maxSteerByRadius, maxSteerByRadius);
-        double steerRad = steer * Math.PI / 180.0;
-
-        double thetaRad = State.Angle * Math.PI / 180.0;
-        double omega = v / L * Math.Tan(steerRad);
-        double mid = thetaRad + omega * dt / 2;
-        double dx = v * Math.Cos(mid) * dt;
-        double dy = v * Math.Sin(mid) * dt;
-        // По часовой стрелке: положительный руль -> увеличение угла
-        double dAngle = (v / L) * Math.Tan(steerRad) * dt * 180.0 / Math.PI;
-
-        double newX = State.X + dx;
-        double newY = State.Y + dy;
-        double newAngle = NormalizeAngle(State.Angle + dAngle);
+        double goal = Math.Clamp(_targetSpeed ?? (State.Speed + _acceleration * dt), -max * .5, max);
+        double rate = _targetSpeed.HasValue ? Motion.Acceleration : Math.Abs(_acceleration);
+        var (v, distance) = Motion.AdvanceSpeed(State.Speed, goal, dt, rate);
+        // При перекладке руля кривизна меняется внутри шага. Интегрируем
+        // короткими отрезками, сохраняя исходный профиль скорости.
+        double steer = State.Steering;
+        double newX = State.X, newY = State.Y, newAngle = State.Angle;
+        int steps = steer == _requestedSteer ? 1 : (int)Math.Ceiling(dt / .01);
+        double previous = 0;
+        for (int i = 1; i <= steps; i++)
+        {
+            double next = TurnWheels(steer, _requestedSteer, dt / steps);
+            double curvature = Math.Tan((steer + next) * Math.PI / 360) / _wheelbase;
+            double travelled = i == steps ? distance :
+                Motion.AdvanceSpeed(State.Speed, goal, dt * i / steps, rate).Distance;
+            (newX, newY, newAngle) = Motion.Arc(newX, newY, newAngle, travelled - previous, curvature);
+            previous = travelled;
+            steer = next;
+        }
+        newAngle = NormalizeAngle(newAngle);
 
         var dir = Math.Abs(v) < 1e-4 ? MoveDirection.Stop : (v > 0 ? MoveDirection.Forward : MoveDirection.Reverse);
 
@@ -102,7 +105,7 @@ public sealed class VehiclePhysics
             Acceleration = (v - State.Speed) / dt,
             Steering = steer,
             Wheels = steer,
-            Distance = State.Distance + Math.Abs(v) * dt,
+            Distance = State.Distance + Math.Abs(distance),
             Direction = dir,
             Trajectory = _trajectory.AsReadOnly()
         };

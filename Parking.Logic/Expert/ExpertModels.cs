@@ -5,7 +5,7 @@ using Parking.Logic.Expert.Planning;
 
 namespace Parking.Logic.Expert;
 
-public sealed record ExpertObstacle(string Id, Area Bounds);
+public sealed record ExpertObstacle(string Id, Area Bounds, bool Moving = false, double VelocityX = 0);
 
 public sealed record ExpertInput(
     RoadReport Report,
@@ -34,7 +34,8 @@ public sealed record SpotAssessment(
     double Preference,
     bool Chosen,
     bool PreviouslyChosen,
-    string Reason);
+    string Reason,
+    Area? BlockedApproach = null);
 
 public sealed record ExpertOutcome(
     VehiclePose Pose,

@@ -20,7 +20,7 @@ internal static class DemoScenarios
             0 => Make(36, 10, ScenarioEvent.None, [0, 4.5, 9, 13.5, 18, 22.5, 27, 31.5]),
             1 => Make(36, 18, ScenarioEvent.None, [0, 4.5, 9, 22.5, 27, 31.5]),
             2 => Make(36, 18, ScenarioEvent.None, [0, 4.5, 27, 31.5], [0, 4.5, 27, 31.5]),
-            3 => Make(60, 15, ScenarioEvent.Intercept, [0, 4.5, 9, 13.5, 31.5, 49.5, 54]),
+            3 => Make(60, 13, ScenarioEvent.Intercept, [0, 4.5, 9, 13.5, 31.5, 49.5, 54]),
             4 => Make(36, 8, ScenarioEvent.Release, [0, 4.5, 13.5, 22.5, 27, 31.5]),
             RandomIndex => Scenario.Default with
             {

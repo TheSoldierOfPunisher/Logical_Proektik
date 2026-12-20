@@ -1,4 +1,5 @@
 using Parking.Contracts;
+using Parking.Physics;
 
 namespace Parking.Logic.World;
 
@@ -12,7 +13,10 @@ public sealed class ParkingRoad
     private TimeSpan remainder;
     private TrafficRequest? active;
     private TrafficFrame? moving;
+    private readonly OncomingTraffic? oncoming;
+    public int MovingCount => (active != null ? 1 : 0) + (oncoming?.Current != null ? 1 : 0);
     public string Status { get; private set; } = "Ожидание заявки";
+    public bool LastMoveCancelled { get; private set; }
     public bool TrafficMoving => active != null;
 
     public ParkingRoad(double length, int count, Settings settings, int seed, ITrafficPhysics? physics = null, double roadWidth = 6, double laneWidth = 2.5)
@@ -22,6 +26,8 @@ public sealed class ParkingRoad
         if (!double.IsFinite(roadWidth) || roadWidth <= 0 || !double.IsFinite(laneWidth) || laneWidth < 1.8)
             throw new ArgumentOutOfRangeException(nameof(roadWidth));
         ConfigureTraffic(settings);
+        if (physics is TrafficPhysics && roadWidth >= 6)
+            oncoming = new OncomingTraffic(length, roadWidth, seed);
         rows = Enumerable.Range(0, count)
             .Select(i => WorldMap.Generate(length, settings, unchecked(seed + i * 7919), roadWidth + laneWidth*i, laneWidth)).ToArray();
     }
@@ -89,11 +95,15 @@ public sealed class ParkingRoad
         {
             var step = elapsed < interval - remainder ? elapsed : interval - remainder;
             if (active != null) Move(step);
+            var driver = (physics as TrafficPhysics)?.DriverBounds?.Invoke();
+            oncoming?.Advance(step, driver);
             elapsed -= step;
             remainder += step;
             if (remainder < interval) continue;
             remainder = TimeSpan.Zero;
-            if (options.Dynamic && active == null) RequestMove();
+            if (!options.Dynamic) continue;
+            if (active == null) RequestMove();
+            oncoming?.TryEnter(options.Arrival, driver);
         }
     }
 
@@ -139,11 +149,23 @@ public sealed class ParkingRoad
             moving = frame;
             return;
         }
+        LastMoveCancelled = frame.Cancelled;
+        if (frame.Cancelled)
+        {
+            // До успешного финиша исходная карта не менялась.
+            moving = null;
+            active = null;
+            Status = "Проезд занят · автомобиль вернулся";
+            return;
+        }
         var map = rows[^1].Snapshot();
         if (request.Arriving ? frame.Bounds != request.Car.Bounds :
             new Area(0, 0, map.Width, map.Height).Overlaps(frame.Bounds))
             throw new InvalidOperationException("Конечная позиция не соответствует манёвру.");
-        rows[request.Row - 1].Commit(request.Car, request.Arriving);
+        // Машина, приехавшая справа, сохраняет курс после остановки.
+        var parked = request.Arriving && frame.Pose is { HeadingDegrees: 180 } west
+            ? request.Car with { Pose = west } : request.Car;
+        rows[request.Row - 1].Commit(parked, request.Arriving);
         moving = null;
         active = null;
         Status = "Манёвр завершён";
@@ -156,6 +178,7 @@ public sealed class ParkingRoad
         var cars = maps.SelectMany((m, i) => m.Cars
             .Where(c => moving == null || active!.Row != i + 1 || active.Car != c)
             .Select(c => c with { Id = $"{i+1}:{c.Id}" })).ToArray();
+        if (oncoming?.Current is ParkedCar passing) cars = [.. cars, passing];
         if (moving is TrafficFrame frame)
             cars = [.. cars, new ParkedCar($"{active!.Row}:{active.Car.Id}", frame.Bounds, frame.Pose)];
         return maps.Select(m => sensor.Scan(pose, m with { Height = maps[^1].Height, Cars = cars }).ToArray()).ToArray();

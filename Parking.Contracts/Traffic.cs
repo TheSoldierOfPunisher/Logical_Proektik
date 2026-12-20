@@ -12,11 +12,16 @@ public interface ITrafficPhysics
 
 // Габаритная область движущейся машины для сенсоров.
 // Complete означает завершение манёвра, включая выезд за границу карты.
-public record TrafficFrame(Area Bounds, bool Complete, TrafficPose? Pose = null);
+public record TrafficFrame(Area Bounds, bool Complete, TrafficPose? Pose = null)
+{
+    public bool Cancelled { get; init; }
+}
 
 public readonly record struct TrafficPose(double X, double Y, double Length, double Width,
     double HeadingDegrees = 0, bool Reverse = false)
 {
+    public double Wheels { get; init; }
+    public bool Brake { get; init; }
     public Area Bounds
     {
         get

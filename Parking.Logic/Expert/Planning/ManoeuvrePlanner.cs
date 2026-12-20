@@ -22,7 +22,7 @@ public sealed class ManoeuvrePlanner
     public ManoeuvrePlanner(VehicleSize size, double maxSpeed)
     {
         Wheelbase = Math.Max(0.5, size.Length * 0.6);
-        CruiseSpeed = Math.Min(maxSpeed, Math.Clamp(maxSpeed * 0.2, 0.3, 1.4));
+        CruiseSpeed = Math.Min(maxSpeed, Math.Clamp(maxSpeed * 0.6, 0.3, 4.2));
         SlowSpeed = Math.Min(maxSpeed * 0.5, Math.Clamp(maxSpeed * 0.08, 0.15, 0.55));
     }
 
@@ -113,6 +113,34 @@ public sealed class ManoeuvrePlanner
                 if (clean != null) break;
             }
         }
+        // В тесном проёме передний угол задевает соседнюю машину на второй дуге.
+        // Заканчиваем задний ход под углом и доворачиваем передним ходом.
+        if (clean == null && target.Row == 1 && dY > 0.05 && gap.Height >= settings.Size.Width + 0.065)
+        {
+            double run = Math.Min(radius * 0.20, gap.Width - settings.Size.Length - settings.Size.EndMargin - 0.20);
+            if (run > 0.1 && run + 0.18 >= settings.Size.EndMargin)
+            {
+                double finish = gap.X + half + 0.18 + run;
+                var compact = Build(pose, settings, target, finish, approachY, radius, bounds, run);
+                if (HardViolationCount(compact, settings.Size, bounds) == 0 &&
+                    CollisionCount(compact, settings.Size, obstacleList) == 0)
+                    return compact with { Feasible = true, CollisionFree = true };
+            }
+        }
+        // У конца улицы может не хватить длины для старта задним ходом.
+        // В этом случае проверяем зеркальный манёвр передним ходом.
+        if (clean == null && bounds != null && dY > .05 &&
+            maxX + arcShift + half > bounds.Length)
+        {
+            double from = minX;
+            double to = maxX - (target.Row == 2 ? .14 : Math.Max(.35, settings.Size.EndMargin + .25));
+            for (double finish = to; finish >= from; finish -= .15)
+            {
+                var drive = Build(pose, settings, target, finish, approachY, settings.TurningRadius, bounds, driveIn: true);
+                if (HardViolationCount(drive, settings.Size, bounds) == 0 &&
+                    CollisionCount(drive, settings.Size, obstacleList) == 0) return drive;
+            }
+        }
         if (clean != null) return clean;
         if (bestFeasible != null) return bestFeasible;
         if (bestInfeasible != null) return bestInfeasible;
@@ -130,7 +158,7 @@ public sealed class ManoeuvrePlanner
             if (bounds == null) continue;
             var corners = Geometry.Corners(point.X, point.Y, size.Length, size.Width, point.HeadingDegrees);
             bool insideWorld = corners.All(c =>
-                c.X >= -RoadTolerance && c.X <= bounds.Length + RoadTolerance &&
+                c.X >= 0 && c.X <= bounds.Length &&
                 c.Y >= -WorldTolerance && c.Y <= bounds.TotalHeight + WorldTolerance);
             if (!insideWorld) violations += 4;
             if (point.Stage is "подъезд_вперёд" or "подъезд_назад")
@@ -144,14 +172,15 @@ public sealed class ManoeuvrePlanner
         return violations;
     }
 
-    private static int CollisionCount(PlannedTrajectory plan, VehicleSize size,
-        IReadOnlyList<ExpertObstacle> obstacles)
+    internal static int CollisionCount(PlannedTrajectory plan, VehicleSize size,
+        IReadOnlyList<ExpertObstacle> obstacles, double from = 0)
     {
         if (obstacles.Count == 0) return 0;
         var rects = obstacles.Select(o => Geometry.RectCorners(o.Bounds)).ToArray();
         int hits = 0;
         foreach (var point in plan.Points)
         {
+            if (point.Distance < from) continue;
             var corners = Geometry.Corners(point.X, point.Y, size.Length, size.Width, point.HeadingDegrees);
             for (int i = 0; i < rects.Length; i++)
             {
@@ -164,12 +193,17 @@ public sealed class ManoeuvrePlanner
     }
 
     private PlannedTrajectory Build(VehiclePose pose, VehicleSettings settings, SpotTarget target,
-        double targetX, double approachY, double radius, PlanBounds? bounds)
+        double targetX, double approachY, double radius, PlanBounds? bounds, double forwardRun = 0, bool driveIn = false)
     {
         var gap = target.Bounds;
         double targetY = gap.Y + gap.Height / 2 -
             Math.Min(target.Row == 2 ? .23 : .15, Math.Max(0, (gap.Height - settings.Size.Width) / 3));
-        double dY = targetY - approachY;
+        if (driveIn && target.Row == 2) targetY = gap.Y + settings.Size.Width / 2 + .08;
+        if (forwardRun > 0)
+            targetY = gap.Y + settings.Size.Width / 2 + 0.065;
+        double beta = Math.Asin(forwardRun / radius);
+        // Последняя дуга проходит в обратном направлении с противоположным рулём.
+        double dY = targetY - approachY + 2 * radius * (1 - Math.Cos(beta));
 
         var points = new List<PathPoint>();
         var segments = new List<ManoeuvreSegment>();
@@ -214,7 +248,8 @@ public sealed class ManoeuvrePlanner
         double arcShift = dY > 0.05
             ? 2 * radius * Math.Sin(Math.Acos(Math.Clamp(1 - dY / (2 * radius), -1, 1)))
             : 0;
-        double startX = targetX + arcShift;
+        double sign = driveIn ? -1 : 1;
+        double startX = targetX + sign * arcShift - 2 * forwardRun;
         double startY = approachY;
 
         // 1. Подъезд к точке начала заезда.
@@ -253,32 +288,46 @@ public sealed class ManoeuvrePlanner
 
         if (alpha > 1e-4)
         {
-            // 2. Первая дуга заднего хода: руль вправо, курс 0 → −α.
-            int arc1Steps = Math.Max(6, (int)Math.Ceiling(radius * alpha / 0.12));
+            var entryGear = driveIn ? GearMode.Drive : GearMode.Reverse;
+            double arcStep = forwardRun > 0 || driveIn ? 0.035 : 0.12;
+            int arc1Steps = Math.Max(6, (int)Math.Ceiling(radius * alpha / arcStep));
             var arc1 = new List<PathPoint>();
             for (int i = 0; i <= arc1Steps; i++)
             {
                 double theta = -alpha * i / arc1Steps;
-                double x = startX + radius * Math.Sin(theta);
+                double x = startX + sign * radius * Math.Sin(theta);
                 double y = startY + radius * (1 - Math.Cos(theta));
-                arc1.Add(new PathPoint(x, y, Geometry.Deg(theta), deltaMax, GearMode.Reverse, "", 0, SlowSpeed));
+                arc1.Add(new PathPoint(x, y, sign * Geometry.Deg(theta), deltaMax, entryGear, "", 0, SlowSpeed));
             }
-            AddSegment("заезд_вправо", GearMode.Reverse, deltaMax, SlowSpeed, arc1);
+            AddSegment(driveIn ? "вперёд_вправо" : "заезд_вправо", entryGear, deltaMax, SlowSpeed, arc1);
             firstArcEndDistance = cursor;
 
-            // 3. Вторая дуга заднего хода: руль влево, курс −α → 0.
-            double xSwitch = startX - radius * Math.Sin(alpha);
+            // На второй дуге возвращаем курс к направлению ряда.
+            double xSwitch = startX - sign * radius * Math.Sin(alpha);
             double ySwitch = startY + radius * (1 - Math.Cos(alpha));
-            int arc2Steps = Math.Max(6, (int)Math.Ceiling(radius * alpha / 0.12));
+            int arc2Steps = Math.Max(6, (int)Math.Ceiling(radius * alpha / arcStep));
             var arc2 = new List<PathPoint>();
             for (int i = 0; i <= arc2Steps; i++)
             {
-                double phi = -alpha + alpha * i / arc2Steps;
-                double x = xSwitch - radius * (Math.Sin(phi) + Math.Sin(alpha));
+                double phi = -alpha + (alpha - beta) * i / arc2Steps;
+                double x = xSwitch - sign * radius * (Math.Sin(phi) + Math.Sin(alpha));
                 double y = ySwitch + radius * (Math.Cos(phi) - Math.Cos(alpha));
-                arc2.Add(new PathPoint(x, y, Geometry.Deg(phi), -deltaMax, GearMode.Reverse, "", 0, SlowSpeed));
+                arc2.Add(new PathPoint(x, y, sign * Geometry.Deg(phi), -deltaMax, entryGear, "", 0, SlowSpeed));
             }
-            AddSegment("выравнивание_влево", GearMode.Reverse, -deltaMax, SlowSpeed, arc2);
+            AddSegment(driveIn ? "вперёд_влево" : "выравнивание_влево", entryGear, -deltaMax, SlowSpeed, arc2);
+            if (forwardRun > 0)
+            {
+                int steps = (int)Math.Ceiling(radius * beta / 0.04);
+                var forward = new List<PathPoint>();
+                for (int i = 0; i <= steps; i++)
+                {
+                    double phi = beta * ((double)i / steps - 1);
+                    forward.Add(new PathPoint(targetX + radius * Math.Sin(phi),
+                        targetY + radius * (1 - Math.Cos(phi)), Geometry.Deg(phi),
+                        deltaMax, GearMode.Drive, "", 0, SlowSpeed));
+                }
+                AddSegment("коррекция_в_месте", GearMode.Drive, deltaMax, SlowSpeed, forward);
+            }
         }
         else
         {
@@ -300,8 +349,9 @@ public sealed class ManoeuvrePlanner
 
         var finish = new VehiclePose(targetX, targetY, 0);
         string code = "параллельная_парковка";
-        string title = alpha > 1e-4
-            ? "Подъезд к точке старта → задний ход с рулём вправо → выравнивание рулём влево → остановка"
+        string title = driveIn ? "Подъезд → заезд передним ходом → выравнивание → остановка" : alpha > 1e-4
+            ? "Подъезд к точке старта → задний ход с рулём вправо → выравнивание рулём влево" +
+              (forwardRun > 0 ? " → доводка вперёд" : "") + " → остановка"
             : "Доводка до места → остановка";
         return new PlannedTrajectory(code, title, points, segments, entryStartDistance,
             firstArcEndDistance, new PointD(startX, startY), finish);

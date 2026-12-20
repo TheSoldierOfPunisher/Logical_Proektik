@@ -359,6 +359,7 @@ internal sealed class MainForm : Form
             return;
         }
         running = on; watch.Restart();
+        if (!on && canvas.Data != null) dash.UpdateData(canvas.Data, current);
         play.Text = on ? "Ⅱ  Пауза" : elapsed == TimeSpan.Zero ? "▶  Старт" : "▶  Продолжить";
         state.Text = !CanSimulate() ? "Просмотр" : on ? "В работе" : elapsed == TimeSpan.Zero ? "Готово" : "Пауза";
         state.ForeColor = on ? Color.SeaGreen : Theme.Blue;
@@ -381,6 +382,7 @@ internal sealed class MainForm : Form
             }
         }
         canvas.Animate();
+        if (running) dash.UpdateData(canvas.InstrumentFrame(), current);
         if (follow.Checked != canvas.Follow) follow.Checked = canvas.Follow;
     }
     void Advance(TimeSpan dt)
@@ -475,7 +477,7 @@ internal sealed class MainForm : Form
                 using var normal = new Font("Segoe UI", 13, GraphicsUnit.Pixel);
                 using var ink = new SolidBrush(Theme.Ink);
                 using var muted = new SolidBrush(Theme.Muted);
-                var (label, color) = c.Access.Status switch
+                var (label, color) = c.TrajectoryBlocked ? ("Нет безопасной траектории", 0x99520d) : c.Access.Status switch
                 {
                     AccessStatus.Open => ("Проезд открыт", 0x157452),
                     AccessStatus.Partial => ("Частично перекрыт", 0x99520d),
@@ -512,7 +514,7 @@ internal sealed class MainForm : Form
     {
         lastPanelRefresh = Environment.TickCount64;
         var f = canvas.Data;
-        dash.UpdateData(f, current);
+        if (!running) dash.UpdateData(f, current);
         UpdateInspector(f);
         clock.Text = elapsed.ToString(@"hh\:mm\:ss\.f");
         bool preview = source is Preview;
@@ -626,7 +628,7 @@ internal sealed class MainForm : Form
             canvas.ShowFrame(f); canvas.Full();
             SetSlider(s, f);
             step.Text = $"Шаг +{s.Road.Traffic.IntervalSeconds} с";
-            log.Clear(); Log($"Карта загружена · {f.Others.Length} объектов");
+            log.Clear(); Log($"Карта загружена · {f.Others.Length} объектов" + (s.Objects == null ? $" · seed {s.Road.Seed}" : ""));
             UpdatePanels();
             if (f.Expert != null) Log(Summaries.Brief(f.Expert));
         }

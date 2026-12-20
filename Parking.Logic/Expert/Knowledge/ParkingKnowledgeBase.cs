@@ -48,6 +48,11 @@ public static class ParkingKnowledgeBase
             Explanation: "Прежняя цель недействительна — запускается перепланирование."));
 
         // ── Слой 2. Выбор конфликтующих кандидатов (правила выбора) ─────────
+        rules.Add(new("S04", "Выбор у бордюра до начала заезда", Selection,
+            [P(Predicates.Preferred, 0.05, M), P(Predicates.Curbside, 0.5, M)],
+            P(Predicates.Chosen, M), Priority: 25, Kind: RuleKind.Selection,
+            Explanation: "Через свободное место можно припарковаться у бордюра, оставив первый ряд открытым."));
+
         rules.Add(new("S01", "Удержание прежнего выбора", Selection,
             [P(Predicates.Preferred, 0.05, M), P(Predicates.SelectedBefore, 0.5, M)],
             P(Predicates.Chosen, M), Priority: 20, Kind: RuleKind.Selection,
@@ -92,7 +97,7 @@ public static class ParkingKnowledgeBase
         rules.Add(new("G05", "Заезд в выбранное место", Goal,
             [P(Predicates.Chosen, 0.05, M), P(Predicates.EntryStarted, 0.5), N(Predicates.InPlace, 0.9, M)],
             P(Predicates.Goal, "заезд", M), Priority: 80,
-            Explanation: "Точка старта достигнута — выполняется заезд задним ходом."));
+            Explanation: "Точка старта достигнута — выполняется запланированный заезд."));
 
         rules.Add(new("G06", "Подъезд к месту", Goal,
             [P(Predicates.Chosen, 0.05, M), N(Predicates.EntryStarted), N(Predicates.InPlace, 0.9, M)],
@@ -131,14 +136,23 @@ public static class ParkingKnowledgeBase
             Explanation: "Нужно довернуть кузов до курса парковочного ряда."));
 
         rules.Add(new("M05", "Выравнивание рулём влево", Manoeuvre,
-            [P(Predicates.Chosen, 0.05, M), P(Predicates.FirstArcDone, 0.5), N(Predicates.InPlace, 0.9, M)],
+            [P(Predicates.Chosen, 0.05, M), N(Predicates.DriveIn), P(Predicates.FirstArcDone, 0.5), N(Predicates.InPlace, 0.9, M)],
             P(Predicates.Manoeuvre, M, "выравнивание_влево"), Priority: 75,
             Explanation: "Первая дуга пройдена — задним ходом с рулём влево выравниваем автомобиль в ряд."));
 
         rules.Add(new("M06", "Заезд задним ходом с рулём вправо", Manoeuvre,
-            [P(Predicates.Chosen, 0.05, M), P(Predicates.EntryStarted, 0.5), N(Predicates.FirstArcDone, 0.5)],
+            [P(Predicates.Chosen, 0.05, M), N(Predicates.DriveIn), P(Predicates.EntryStarted, 0.5), N(Predicates.FirstArcDone, 0.5)],
             P(Predicates.Manoeuvre, M, "заезд_вправо"), Priority: 70,
             Explanation: "Точка старта достигнута — задним ходом с рулём вправо заводим корму в промежуток."));
+
+        rules.Add(new("M14", "Въезд передним ходом", Manoeuvre,
+            [P(Predicates.Chosen, 0.05, M), C(Predicates.DriveIn), C(Predicates.EntryStarted), N(Predicates.FirstArcDone)],
+            P(Predicates.Manoeuvre, M, "вперёд_вправо"), Priority: 70,
+            Explanation: "Нет безопасного старта задним ходом. Въезжаем передним ходом по проверенной дуге."));
+        rules.Add(new("M15", "Завершение въезда передним ходом", Manoeuvre,
+            [P(Predicates.Chosen, 0.05, M), C(Predicates.DriveIn), C(Predicates.FirstArcDone), N(Predicates.InPlace, 0.9, M)],
+            P(Predicates.Manoeuvre, M, "вперёд_влево"), Priority: 75,
+            Explanation: "На второй дуге возвращаем кузов параллельно бордюру."));
 
         rules.Add(new("M07", "Подъезд вперёд к точке старта", Manoeuvre,
             [P(Predicates.Chosen, 0.05, M), N(Predicates.EntryStarted), C(Predicates.StartAhead)],
@@ -149,6 +163,11 @@ public static class ParkingKnowledgeBase
             [P(Predicates.Chosen, 0.05, M), N(Predicates.EntryStarted), C(Predicates.StartBehind)],
             P(Predicates.Manoeuvre, M, "подъезд_назад"), Priority: 60,
             Explanation: "Точка начала заезда позади — подаём автомобиль к ней задним ходом."));
+
+        rules.Add(new("M13", "Пропустить движущийся автомобиль", Manoeuvre,
+            [N(Predicates.HasChoice, 0.05), C(Predicates.CrossingTraffic)],
+            P(Predicates.Manoeuvre, "-", "уступить"), Priority: 8,
+            Explanation: "Движущийся автомобиль пересекает путь поиска. Продолжим после освобождения проезда."));
 
         rules.Add(new("M09", "Ожидание места", Manoeuvre,
             [N(Predicates.HasChoice, 0.05), N(Predicates.SearchClear), N(Predicates.SearchReverse)],
@@ -175,6 +194,9 @@ public static class ParkingKnowledgeBase
         AddMode(rules, "C09", "ожидание", "ожидание", "Ожидание без движения.");
         AddMode(rules, "C10", "поиск_вперёд", "поиск_вперёд", "Медленное движение вперёд для обследования улицы.");
         AddMode(rules, "C11", "коррекция_в_месте", "коррекция_в_месте", "Малая скорость и подруливание в свободную сторону.");
+        AddMode(rules, "C14", "вперёд_вправо", "вперёд_вправо", "Медленный въезд с поворотом вправо.");
+        AddMode(rules, "C15", "вперёд_влево", "вперёд_влево", "Выравнивание с поворотом влево.");
+        AddMode(rules, "C13", "уступить", "ожидание", "Торможение перед движущимся автомобилем.");
         AddMode(rules, "C12", "поиск_назад", "поиск_назад", "Безопасное движение задним ходом для повторного обследования.");
 
         return new KnowledgeBase(rules, [Predicates.Chosen, Predicates.Goal, Predicates.Manoeuvre, Predicates.ControlMode]);

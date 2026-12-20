@@ -82,6 +82,28 @@ public sealed class RaySensor : ISensorSystem
         return hit ? nearest * origin.Range : null;
     }
 
+    // Луч переводится в локальные координаты кузова, поэтому повёрнутая
+    // машина не даёт ложного отражения от угла охватывающего прямоугольника.
+    public static double? CastBodies(SensorPose origin, double heading, ReadOnlySpan<TrafficPose> bodies)
+    {
+        double nearest = 1;
+        bool hit = false;
+        foreach (var b in bodies)
+        {
+            double a = b.HeadingDegrees * Math.PI / 180;
+            double dx = origin.X - b.X, dy = origin.Y - b.Y;
+            double x = dx * Math.Cos(a) + dy * Math.Sin(a);
+            double y = -dx * Math.Sin(a) + dy * Math.Cos(a);
+            double ray = heading * Math.PI / 180 - a;
+            double start = 0, end = nearest;
+            if (!Clip(x, origin.Range * Math.Cos(ray), -b.Length / 2, b.Length / 2, ref start, ref end) ||
+                !Clip(y, origin.Range * Math.Sin(ray), -b.Width / 2, b.Width / 2, ref start, ref end)) continue;
+            nearest = start;
+            hit = true;
+        }
+        return hit ? nearest * origin.Range : null;
+    }
+
     private static bool Clip(double origin, double direction, double min, double max, ref double start, ref double end)
     {
         if (Math.Abs(direction) < 1e-10) return origin > min && origin < max;

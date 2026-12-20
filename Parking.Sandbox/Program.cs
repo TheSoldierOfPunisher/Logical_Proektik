@@ -20,28 +20,30 @@ var physicsSettings = new VehicleSettings(new VehicleSize(4.5, 1.8, .5), 10, 10,
 var movingCar = new VehiclePhysics(physicsSettings);
 movingCar.ApplyCommand(new PhysicsCommand { Acceleration = 2 });
 movingCar.Step(1);
-Check(Math.Abs(movingCar.State.X - 12) < 1e-9 &&
+Check(Math.Abs(movingCar.State.X - 11) < 1e-9 &&
     Math.Abs(movingCar.State.Speed - 2) < 1e-9 &&
-    Math.Abs(movingCar.State.Distance - 2) < 1e-9 &&
+    Math.Abs(movingCar.State.Distance - 1) < 1e-9 &&
     movingCar.State.Direction == MoveDirection.Forward, "Физика: движение и ускорение");
 
 movingCar.ApplyCommand(new PhysicsCommand { Brake = true });
 movingCar.Step(.1);
+Check(Math.Abs(movingCar.State.Speed - 1.6) < 1e-9, "Физика: торможение занимает время");
+movingCar.Step(.4);
 Check(movingCar.State.Speed == 0 && movingCar.State.Direction == MoveDirection.Stop,
     "Физика: торможение до остановки");
 movingCar.ApplyCommand(new PhysicsCommand { Brake = true });
 movingCar.Step(.2);
-Check(movingCar.State.Speed == 0 && Math.Abs(movingCar.State.X - 12) < 1e-9,
+Check(movingCar.State.Speed == 0 && Math.Abs(movingCar.State.X - 11.5) < 1e-9,
     "Физика: тормоз не вызывает движение назад");
 
 var reversingCar = new VehiclePhysics(physicsSettings);
 reversingCar.ApplyCommand(new PhysicsCommand { Acceleration = 2, Reverse = true });
 reversingCar.Step(1);
-Check(Math.Abs(reversingCar.State.X - 8) < 1e-9 &&
+Check(Math.Abs(reversingCar.State.X - 9) < 1e-9 &&
     reversingCar.State.Direction == MoveDirection.Reverse, "Физика: задний ход");
 reversingCar.ApplyCommand(new PhysicsCommand { Brake = true });
 reversingCar.Step(1);
-Check(reversingCar.State.Speed == 0 && Math.Abs(reversingCar.State.X - 8) < 1e-9,
+Check(reversingCar.State.Speed == 0 && Math.Abs(reversingCar.State.X - 8.5) < 1e-9,
     "Физика: торможение при заднем ходе не меняет направление");
 
 var turningCar = new VehiclePhysics(physicsSettings);
@@ -62,6 +64,8 @@ var trafficPhysics = new TrafficPhysics(speed: 5);
 Check(trafficPhysics.TryStart(new TrafficRequest(1, trafficCar, Arriving: true), [trafficMap]),
     "Трафик: старт въезда");
 var trafficFrame = trafficPhysics.Step(TimeSpan.FromSeconds(5));
+Check(!trafficFrame.Complete && trafficFrame.Pose is { Brake: true }, "Трафик: замедление перед остановкой");
+trafficFrame = trafficPhysics.Step(TimeSpan.FromSeconds(2));
 Check(trafficFrame.Complete && trafficFrame.Bounds == trafficCar.Bounds,
     "Трафик: завершение въезда");
 
@@ -700,6 +704,186 @@ var examples = Scenario.Examples();
     }
     Check(found?.Target is { Row: 1 } && car.Pose.X < 24,
         "Эксперт: повторный проезд обнаруживает место, освобождённое вне исходного обзора");
+}
+
+CheckMotionAndTraffic();
+
+static void CheckMotionAndTraffic()
+{
+    var config = new VehicleSettings(new(4.6, 1.8, .5), 10, 4.4, Heading.East, 14, 5, 10);
+    var rack = new VehiclePhysics(config);
+    var lockAngle = VehiclePhysics.SteeringLimit(2.76, 5);
+    rack.ApplyCommand(new PhysicsCommand { Steering = 70, Brake = true });
+    Check(rack.State.Wheels == 0, "Руль: команда не меняет мгновенно направление колёс");
+    rack.Step(.05);
+    Check(Math.Abs(rack.State.Wheels - 2) < 1e-8, "Руль: ограничение скорости поворота");
+    rack.Step(1);
+    Check(Math.Abs(rack.State.Wheels - lockAngle) < 1e-8, "Руль: правый упор с учётом радиуса");
+    rack.ApplyCommand(new PhysicsCommand { Steering = -70, Brake = true });
+    for (int i = 0; i < 40; i++)
+    {
+        double old = rack.State.Wheels;
+        rack.Step(.05);
+        if (rack.State.Wheels > old || old - rack.State.Wheels > 2.00001)
+            throw new Exception("Скачок угла колёс при перекладке");
+    }
+    Check(Math.Abs(rack.State.Wheels + lockAngle) < 1e-8 && rack.State.Distance == 0,
+        "Руль: плавная перекладка от правого упора до левого на тормозе");
+    rack.ApplyCommand(new PhysicsCommand { Brake = true });
+    rack.Step(1);
+    Check(rack.State.Wheels == 0, "Руль: возврат в центр");
+    var one = new VehiclePhysics(config);
+    var many = new VehiclePhysics(config);
+    var run = new PhysicsCommand { TargetSpeed = 1.4, Steering = 65 };
+    one.ApplyCommand(run);
+    many.ApplyCommand(run);
+    one.Step(2);
+    for (int i = 0; i < 200; i++) many.Step(.01);
+    Check(Math.Abs(one.State.Distance - 2.31) < 1e-8 &&
+        Geometry.Distance(one.State.X, one.State.Y, many.State.X, many.State.Y) < 1e-8 &&
+        Math.Abs(one.State.Angle - many.State.Angle) < 1e-8 &&
+        Geometry.Rad(one.State.Angle) * config.TurningRadius < one.State.Distance &&
+        Math.Abs(one.State.Steering - VehiclePhysics.SteeringLimit(2.76, 5)) < 1e-8,
+        "Физика: плавный разгон и дуга предельного радиуса не зависят от шага");
+    one.ApplyCommand(new PhysicsCommand { TargetSpeed = .5, Reverse = true });
+    one.Step(.1);
+    Check(one.State.Speed > 0 && one.State.Acceleration < 0, "Физика: торможение перед сменой передачи");
+    one.Step(.5);
+    Check(one.State.Speed == 0, "Физика: смена направления через остановку");
+    one.Step(.1);
+    Check(one.State.Speed < 0, "Физика: набор скорости заднего хода");
+
+    var map = new Map(36, 8.5, new Area(0, 6, 36, 2.5), [], []);
+    var car = new ParkedCar("test", new Area(12, 6.35, 4.5, 1.8));
+    var traffic = new TrafficPhysics(4);
+    var road = new ParkingRoad(new RoadOptions(36, 6, 2.5, 1, new Settings(0, 0, 0)), [[]], 1, traffic);
+    Check(road.TrySchedule(new(1, car, true)), "Трафик: свободный путь к месту");
+    road.Advance(TimeSpan.FromSeconds(1));
+    traffic.DriverBounds = () => new Area(7, 3.5, 4, 1.8);
+    road.Advance(TimeSpan.FromSeconds(1));
+    Check(road.TrafficMoving && road.SnapshotCars()[0].Length == 0, "Трафик: при помехе место не занято досрочно");
+    road.Advance(TimeSpan.FromSeconds(12));
+    Check(road.LastMoveCancelled && !road.TrafficMoving && road.SnapshotCars()[0].Length == 0,
+        "Трафик: при взаимной блокировке возврат к границе без телепортации");
+    traffic.DriverBounds = null;
+    Check(road.TrySchedule(new(1, car, true)), "Трафик: повторный въезд после отмены");
+    road.Advance(TimeSpan.FromSeconds(12));
+    Check(!road.LastMoveCancelled && road.SnapshotCars()[0].Single().Id == car.Id,
+        "Трафик: место занято по завершении повторного въезда");
+
+    var stream = new OncomingTraffic(36, 6, 12);
+    stream.TryEnter(1, null);
+    Check(stream.Current!.Bounds.X >= 36, "Встречная машина начинает движение за картой");
+    stream.Advance(TimeSpan.FromSeconds(2), null);
+    var passing = stream.Current!;
+    Check(passing.Bounds.X < 36 && passing.Pose is { HeadingDegrees: 180, Reverse: false },
+        "Встречная машина едет по своей полосе передним ходом");
+    stream.Advance(TimeSpan.FromSeconds(5), new Area(13, 1, 4.5, 1.8));
+    Check(stream.Current is { Bounds.X: > 17.5, Pose.Brake: true },
+        "Встречный транспорт тормозит перед препятствием");
+    stream.Advance(TimeSpan.FromSeconds(12), null);
+    Check(stream.Current == null, "После освобождения дороги встречный транспорт уезжает");
+
+    var sensorOrigin = new SensorPose(0, 0, 10);
+    var hit = RaySensor.CastBodies(sensorOrigin, 0, [new TrafficPose(6, 0, 4, 2, 45)]);
+    Check(hit.HasValue && Math.Abs(hit.Value - (6 - Math.Sqrt(2))) < 1e-8,
+        "Сенсор: расстояние до повёрнутого кузова, а не до габаритной рамки");
+    var expert = new ExpertSystem();
+    var report = new RoadReport([new([], [], [], [])], []);
+    var input = new ExpertInput(report, [new ExpertObstacle("moving", new Area(13, 4, 4, 1.8), true)],
+        new VehiclePose(10, 4.4, 0), config, map.Width, map.Lane.Y, map.Lane.Height, 1, ContinuousSearch: true);
+    var wait = expert.Process(input);
+    Check(wait.Command.Gear == GearMode.Park && wait.ManoeuvreCode == "уступить" &&
+        wait.Applications.Any(a => a.RuleId == "M13" && a.Status == RuleApplicationStatus.Fired),
+        "Эксперт: уступает движущейся машине по правилу M13");
+    var clearRoad = input with { Obstacles = [] };
+    var cruise = expert.Process(clearRoad).Command;
+    var approaching = expert.Process(input with { Obstacles = [new ExpertObstacle("other", new Area(19, 4, 4, 1.8), true, -3)] });
+    Check(cruise.Speed > 2 && approaching.Command.Speed < cruise.Speed,
+        "Эксперт: на свободной прямой ускоряется, при сближении снижает скорость");
+    Check(expert.Process(clearRoad with { Settings = config with { MaxSpeed = 1 } }).Command.Speed <= 1,
+        "Эксперт: ограничение скорости в настройках имеет приоритет");
+    Check(expert.Process(input with { Obstacles = [] }).Command.Gear == GearMode.Drive,
+        "Эксперт: продолжает поиск в исходном направлении после проезда машины");
+}
+
+CheckNarrowParking();
+
+static void CheckNarrowParking()
+{
+    // При вычитании длины из правой границы получалось 11.746497493496046.
+    var section = new Area(11.746497493496047, 6, 6.49, 2.5);
+    var candidate = new ParkingCandidate(section, .89, 0, 55);
+    var reportAtLimit = new RoadReport([new([section], [candidate], [], [section])],
+        [new(1, candidate, new(AccessStatus.Open, section.Width), false)]);
+    var config = new VehicleSettings(new(4.6, 1.8, .5), 10, 4.4, Heading.East, 14, 5, 10);
+    var initial = new VehiclePose(config.X, config.Y, 0);
+    var decision = new ExpertSystem().Process(new ExpertInput(reportAtLimit, [], initial, config, 36, 6, 2.5, 1));
+    Check(decision.Target != null, "Эксперт: резервирование всей длины проёма без ошибки округления");
+
+    foreach (bool edge in new[] { false, true })
+    {
+        var lane = new Area(0, 6, 36, 2.5);
+        Area[] neighbours = edge ? [new(0, 6.35, 27.68, 1.8)] : [new(7.1, 6.35, 4.7, 1.8), new(18.39, 6.35, 4.3, 1.8)];
+        var world = new Map(36, 8.5, lane, neighbours, []);
+        var objects = neighbours.Select((a, i) => new ExpertObstacle(i.ToString(), a)).ToArray();
+        var vehicle = new VehicleKinematics(initial, new ManoeuvrePlanner(config.Size, config.MaxSpeed).Wheelbase, config);
+        var expert = new ExpertSystem();
+        var sensor = new RaySensor();
+        var observer = new RoadAnalyzer([lane]);
+        bool usedForward = false;
+        for (int i = 0; i < 1200; i++)
+        {
+            var pose = vehicle.Pose;
+            var scan = sensor.Scan(new SensorPose(pose.X, pose.Y, config.SensorRange), world);
+            var observation = observer.Observe(pose.X, config.Size, [scan.ToArray()]);
+            decision = expert.Process(new ExpertInput(observation, objects, pose, config, 36, 6, 2.5, 1,
+                observer.CheckSpot, ContinuousSearch: true));
+            usedForward |= decision.ManoeuvreCode == "вперёд_вправо";
+            if (decision.Completed) break;
+            vehicle.Apply(decision.Command, TimeSpan.FromMilliseconds(50));
+            var hull = Geometry.Corners(vehicle.Pose.X, vehicle.Pose.Y, 4.6, 1.8, vehicle.Pose.HeadingDegrees);
+            if (hull.Any(p => p.Y > world.Height || p.Y < 0 || p.X < 0 || p.X > world.Width) ||
+                neighbours.Any(a => Geometry.PolygonsIntersect(hull, Geometry.RectCorners(a))))
+                throw new Exception("Выход за границу или столкновение при заезде");
+        }
+        if (edge)
+            Check(usedForward && decision.Completed && vehicle.Pose.X > 30 && vehicle.Pose.Y > 6.9,
+                "Эксперт: въезд передним ходом в конце улицы");
+        else
+            Check(decision.Completed && vehicle.Pose.X is > 14.5 and < 15.7 && vehicle.Pose.Y > 6.9,
+                "Эксперт: парковка седана 4,6 м в проём 6,59 м с частичной потерей обзора");
+    }
+
+    // Два проёма у конца улицы. При откате к началу дуги сосед закрывает часть обзора.
+    foreach (bool curbFree in new[] { true, false })
+    {
+        Area[] neighbours = [new(0, 6.35, 26.9, 1.8), new(0, 8.85, curbFree ? 28.9 : 36, 1.8)];
+        Area[] lanes = [new(0, 6, 36, 2.5), new(0, 8.5, 36, 2.5)];
+        var worlds = lanes.Select(l => new Map(36, 11, l, neighbours, [])).ToArray();
+        var objects = neighbours.Select((a, i) => new ExpertObstacle(i.ToString(), a)).ToArray();
+        var observer = new RoadAnalyzer(lanes);
+        var sensor = new RaySensor();
+        var expert = new ExpertSystem();
+        var vehicle = new VehicleKinematics(new VehiclePose(32, 4.4, 0),
+            new ManoeuvrePlanner(config.Size, config.MaxSpeed).Wheelbase, config);
+        for (int i = 0; i < 1000; i++)
+        {
+            var pose = vehicle.Pose;
+            var scans = worlds.Select(w => sensor.Scan(new SensorPose(pose.X, pose.Y, 14), w).ToArray()).ToArray();
+            decision = expert.Process(new ExpertInput(observer.Observe(pose.X, config.Size, scans),
+                objects, pose, config, 36, 6, 2.5, 2, observer.CheckSpot));
+            if (decision.Completed) break;
+            vehicle.Apply(decision.Command, TimeSpan.FromMilliseconds(50));
+            var hull = Geometry.Corners(vehicle.Pose.X, vehicle.Pose.Y, 4.6, 1.8, vehicle.Pose.HeadingDegrees);
+            if (hull.Any(p => p.X < 0 || p.X > 36 || p.Y < 0 || p.Y > 11) ||
+                neighbours.Any(a => Geometry.PolygonsIntersect(hull, Geometry.RectCorners(a))))
+                throw new Exception("Небезопасный манёвр у конца улицы");
+        }
+        Check(decision.Completed && decision.Target?.Row == (curbFree ? 2 : 1) &&
+            (curbFree ? vehicle.Pose.Y > 9 : vehicle.Pose.Y < 8),
+            curbFree ? "Заезд к бордюру через проёмы 9,1 и 7,1 м" : "Первый ряд при занятом месте у бордюра");
+    }
 }
 
 sealed class TestTraffic : ITrafficPhysics

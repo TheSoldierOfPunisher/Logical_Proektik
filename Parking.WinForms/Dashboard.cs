@@ -65,7 +65,11 @@ internal sealed class Dashboard : Control
 
         save = g.Save();
         g.TranslateTransform(214, 102);
-        g.RotateTransform((float)(f.Steering ?? 0));
+        // Полтора оборота от центра до упора. Угол передних колёс
+        // отдельно показан в телеметрии и ограничен радиусом машины.
+        double limit = Parking.Physics.VehiclePhysics.SteeringLimit(Math.Max(.5, car.Length * .6), scene.Start.TurningRadius);
+        double wheelAngle = Math.Clamp((f.Steering ?? 0) / limit, -1, 1) * (car.Model < 2 ? limit : 540);
+        g.RotateTransform((float)wheelAngle);
         using var rim = new Pen(Theme.C(0x465b73), 5) { StartCap = LineCap.Round, EndCap = LineCap.Round };
         g.DrawEllipse(rim, -31, -31, 62, 62);
         g.DrawLine(rim, -29, -6, 0, 1); g.DrawLine(rim, 29, -6, 0, 1); g.DrawLine(rim, 0, 0, 0, 30);
@@ -73,7 +77,7 @@ internal sealed class Dashboard : Control
         g.FillEllipse(paper, -5, -5, 10, 10);
         g.FillRectangle(f.Steering.HasValue ? blue : muted, -3, -34, 6, 6);
         g.Restore(save);
-        Label(f.Steering is double angle ? $"{angle:F0}°" : "—", font, muted, 214, 146, 125);
+        Label(f.Steering.HasValue ? $"{wheelAngle:+0;-0;0}°" : "—", font, muted, 214, 146, 125);
         Label("Руль", bold, ink, 214, 164, 125);
         using var band = Theme.Round(12, 181, 266, 29, 8);
         g.FillPath(paper, band);

@@ -32,6 +32,19 @@ internal sealed class Canvas : Control
         Hidden.UnionWith(["Подписи авто", "Координаты", "Габариты", "Геометрия"]);
     }
     public bool On(string key) => !Hidden.Contains(key);
+    private double FrameFraction => period <= 0 ? 1 :
+        Math.Clamp((Environment.TickCount64 - received) / period, 0, 1);
+
+    // Карта и приборы отображают одну фазу движения между тактами физики.
+    public Frame InstrumentFrame()
+    {
+        if (previous == null) return Data;
+        double t = FrameFraction;
+        var driver = previous.Driver.Blend(Data.Driver, t);
+        return Data with { Driver = driver, Steering = driver.Wheels,
+            Speed = previous.Speed + (Data.Speed - previous.Speed) * t };
+    }
+
     public void ShowFrame(Frame next, double milliseconds = 0)
     {
         previous = milliseconds > 0 ? Data : null;
@@ -155,7 +168,7 @@ internal sealed class Canvas : Control
             }
         if (msg != tip) { tip = msg; hint.SetToolTip(this, msg); }
     }
-    public static string Access(RowCandidate c) => (c.Access.Status switch
+    public static string Access(RowCandidate c) => c.TrajectoryBlocked ? "Нет безопасной траектории" : (c.Access.Status switch
     {
         AccessStatus.Open => "Проезд открыт",
         AccessStatus.Partial => "Первый ряд частично перекрывает въезд",
@@ -175,9 +188,9 @@ internal sealed class Canvas : Control
             {
                 var c = Data.Report.Candidates.FirstOrDefault(x => x.Candidate.Gap == a);
                 var r = Rect(a);
-                if (c?.Access.Status == AccessStatus.Open) g.FillRectangle(fill, r);
+                if (c is { Access.Status: AccessStatus.Open, TrajectoryBlocked: false }) g.FillRectangle(fill, r);
                 else { using var tint = new SolidBrush(Color.FromArgb(38, c?.Access.Status == AccessStatus.Blocked ? Color.Red : Color.Orange)); g.FillRectangle(tint, r); }
-                var color = c?.Access.Status switch
+                var color = c?.TrajectoryBlocked == true ? Color.Orange : c?.Access.Status switch
                 {
                     AccessStatus.Open => Theme.C(0x54f0ab),
                     AccessStatus.Unknown => Color.Silver,
@@ -285,7 +298,7 @@ internal sealed class Canvas : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         if (Data == null || Width < 2 || Height < 2) return;
-        double t = period <= 0 ? 1 : Math.Clamp((Environment.TickCount64 - received) / period, 0, 1);
+        double t = FrameFraction;
         if (t >= 1) previous = null;
         Body driver = previous?.Driver.Blend(Data.Driver, t) ?? Data.Driver;
         if (Follow) center = driver.Center;

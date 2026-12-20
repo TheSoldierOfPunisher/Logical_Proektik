@@ -12,14 +12,17 @@ public static class Predicates
     public const string Score = "оценка";
     public const string Near = "близко";
     public const string SelectedBefore = "выбрано_ранее";
+    public const string Curbside = "проезд_к_бордюру";
     public const string SecondRow = "второй_ряд_достижим";
     public const string SearchClear = "можно_продолжить_поиск";
+    public const string CrossingTraffic = "транспорт_на_пути";
     public const string SearchReverse = "поиск_задним_ходом";
     public const string OccupiedAfterChoice = "занято_после_выбора";
     public const string ObstacleOnPath = "препятствие_на_траектории";
 
     // Факты о текущем положении автомобиля относительно плана
     public const string AtStart = "в_точке_старта";
+    public const string DriveIn = "въезд_передним_ходом";
     public const string EntryStarted = "заезд_начат";
     public const string FirstArcDone = "пройдена_дуга_1";
     public const string InPlace = "в_месте";

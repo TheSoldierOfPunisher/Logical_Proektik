@@ -81,13 +81,30 @@ public sealed class WorldMap
         return world;
     }
 
-    private ParkedCar? Propose(Area gap)
+    private ParkedCar? Propose(Area gap, bool incoming = false)
     {
         const double margin = .3;
-        if (!GapDetector.Fits(gap, 3.8, 1.8, margin)) return null;
-        double length = 3.8 + random.NextDouble() * Math.Max(0, Math.Min(1.4, gap.Width - 4.4));
+        // Начальную расстановку по seed сохраняем. Для въезда выбираем
+        // транспорт с собственными габаритами, без растяжения под остаток места.
+        double length, width;
+        if (incoming)
+        {
+            (length, width) = random.Next(12) switch
+            {
+                0 => (1.8, .7), 1 => (2.2, .8), 2 => (6.5, 2.3),
+                3 => (5.5, 2.1), 4 => (5.4, 2), 5 => (4.9, 2),
+                6 => (3.7, 1.7), 7 => (4.8, 1.8), _ => (4.6, 1.8)
+            };
+            if (!GapDetector.Fits(gap, length, width, margin)) return null;
+        }
+        else
+        {
+            if (!GapDetector.Fits(gap, 3.8, 1.8, margin)) return null;
+            length = 3.8 + random.NextDouble() * Math.Max(0, Math.Min(1.4, gap.Width - 4.4));
+            width = 1.8;
+        }
         double x = gap.X + margin + random.NextDouble() * (gap.Width - length - 2 * margin);
-        var bounds = new Area(x, gap.Y + (gap.Height - 1.8) / 2, length, 1.8);
+        var bounds = new Area(x, gap.Y + (gap.Height - width) / 2, length, width);
         string id;
         do { id = $"C{++nextId}"; } while (map.Cars.Any(c => c.Id == id));
         return new ParkedCar(id, bounds);
@@ -108,7 +125,7 @@ public sealed class WorldMap
             if (random.NextDouble() < rates.Departure)
                 requests.Add(new(row, car, false));
         foreach (var gap in GapDetector.Find(map))
-            if (random.NextDouble() < rates.Arrival && Propose(gap) is { } car)
+            if (random.NextDouble() < rates.Arrival && Propose(gap, incoming: true) is { } car)
                 requests.Add(new(row, car, true));
         return requests;
     }

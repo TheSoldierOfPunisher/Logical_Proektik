@@ -18,6 +18,8 @@ internal sealed class ExpertSource : Preview
     private VehiclePose pose;
     private ExpertOutcome? outcome;
     private RoadReport? report;
+    private readonly Dictionary<string, ExpertObstacle> lastVisible = new();
+    private double lastObservationTime = -1;
     private LaneScan[][] lastScans = [];
     private readonly List<Body> extraBodies = [];
     private readonly List<PointF> travelled = [];
@@ -33,13 +35,18 @@ internal sealed class ExpertSource : Preview
 
     public ExpertSource(Scenario input, ISensorSystem? scans = null, ITrafficPhysics? traffic = null)
         : base(input, scans, traffic ?? new Parking.Physics.TrafficPhysics(
-            input.Script == ScenarioEvent.Intercept ? 4.0 : 2.5))
+            input.Script == ScenarioEvent.Intercept ? 6.5 : 2.5))
     {
         pose = InitialPose();
         kinematics = new VehicleKinematics(pose, Wheelbase(), scene.Start);
         if (trafficPhysics is Parking.Physics.TrafficPhysics movingTraffic)
+        {
+            movingTraffic.EnteringSpace = () => (expert.Entering || expert.ActivePlan is { } plan && Math.Abs(plan.StartPose.X - pose.X) < 2) && expert.SelectedTarget is { } target
+                ? target.Bounds with { Y = target.Bounds.Y - (target.Row - 1) * target.Bounds.Height, Height = target.Bounds.Height * target.Row }
+                : null;
             movingTraffic.DriverBounds = () => Geometry.Bounds(Geometry.Corners(pose.X, pose.Y,
                 scene.Start.Size.Length, scene.Start.Size.Width, pose.HeadingDegrees));
+        }
     }
 
     public override string Status => "Экспертная система";
@@ -66,6 +73,8 @@ internal sealed class ExpertSource : Preview
         outcome = null;
         report = null;
         lastScans = [];
+        lastVisible.Clear();
+        lastObservationTime = -1;
         travelled.Clear();
         totalDistance = 0;
         accelerationValue = 0;
@@ -109,13 +118,11 @@ internal sealed class ExpertSource : Preview
             scenarioTime += dt;
             var scriptEvent = UpdateScript();
             if (scriptEvent != null) events.Add(scriptEvent);
-            if (scriptStarted && !scriptFinished && outcome != null)
-                outcome = WaitForScript(outcome);
             if (outcome != null)
             {
                 safetyStop = false;
                 double before = pose.Speed;
-                bool moving = outcome.Command.Gear != GearMode.Park && outcome.Command.Speed > 0;
+                bool moving = before != 0 || outcome.Command.Speed > 0;
                 if (moving && travelled.Count == 0)
                     travelled.Add(new PointF((float)pose.X, (float)pose.Y));
                 var previousPose = pose;
@@ -127,7 +134,7 @@ internal sealed class ExpertSource : Preview
                     kinematics.Reset(pose);
                     safetyStop = true;
                 }
-                totalDistance += Math.Abs(pose.Speed) * dt;
+                totalDistance += Geometry.Distance(previousPose.X, previousPose.Y, pose.X, pose.Y);
                 double accel = (pose.Speed - before) / dt;
                 accelerationValue = accel;
                 if (moving)
@@ -151,6 +158,12 @@ internal sealed class ExpertSource : Preview
         if (scriptStarted)
         {
             if (road.TrafficMoving) return null;
+            if (road.LastMoveCancelled)
+            {
+                scriptStarted = false;
+                nextScriptAttempt = scenarioTime + 1;
+                return "Другой автомобиль уступил дорогу и вернулся.";
+            }
             scriptFinished = true;
             return scene.Script == ScenarioEvent.Intercept
                 ? "Другой автомобиль занял место — эксперт проверяет новую цель."
@@ -164,15 +177,10 @@ internal sealed class ExpertSource : Preview
             var car = road.SnapshotCars()[0].FirstOrDefault(c => c.Id == "release");
             if (car != null) request = new TrafficRequest(1, car, false);
         }
-        else if (outcome?.Target is { } target && outcome.Trajectory is { } plan)
+        else
         {
-            double length = Math.Min(4.5, target.Bounds.Width);
-            double width = Math.Min(1.8, target.Bounds.Height);
-            double x = Math.Clamp(plan.FinishPose.X - length / 2, target.Bounds.X,
-                target.Bounds.X + target.Bounds.Width - length);
-            var car = new ParkedCar("intercept", new Area(x,
-                target.Bounds.Y + (target.Bounds.Height - width) / 2, length, width));
-            request = new TrafficRequest(target.Row, car, true);
+            var car = new ParkedCar("intercept", new Area(23, 6.35, 4.5, 1.8));
+            request = new TrafficRequest(1, car, true);
         }
         if (request == null || !road.TrySchedule(request)) return null;
         scriptStarted = true;
@@ -208,12 +216,6 @@ internal sealed class ExpertSource : Preview
         }
         lastScans = scans;
         report = analyzer.Observe(pose.X, scene.Start.Size, scans);
-        if (scriptStarted && !scriptFinished && outcome != null)
-        {
-            outcome = WaitForScript(outcome);
-            return;
-        }
-
         var bodies = WorldBodies();
         var obstacles = new List<ExpertObstacle>();
         var boxes = bodies.Select(b => b.Box).ToArray();
@@ -227,7 +229,22 @@ internal sealed class ExpertSource : Preview
                 new[] { box.X, box.X + box.Width }.Any(x =>
                     new[] { box.Y, box.Y + box.Height }.Any(y =>
                         Parking.Physics.RaySensor.Visible(sensorPose, x, y, boxes, box))))
-                obstacles.Add(new ExpertObstacle(body.Id, box));
+            {
+                // Оптическое наблюдение: сравниваем только видимые объекты двух кадров.
+                bool moving = lastVisible.TryGetValue(body.Id, out var old) &&
+                    (scenarioTime == lastObservationTime ? old.Moving :
+                     Math.Abs(old.Bounds.X - box.X) + Math.Abs(old.Bounds.Y - box.Y) > 1e-5);
+                double vx = !moving ? 0 : scenarioTime == lastObservationTime ? old!.VelocityX :
+                    (body.X - old!.Bounds.X - old.Bounds.Width / 2) / (scenarioTime - lastObservationTime);
+                obstacles.Add(new ExpertObstacle(body.Id, box, moving, vx));
+            }
+        }
+
+        if (scenarioTime > lastObservationTime)
+        {
+            lastObservationTime = scenarioTime;
+            lastVisible.Clear();
+            foreach (var obstacle in obstacles) lastVisible[obstacle.Id] = obstacle;
         }
 
         var input = new ExpertInput(
@@ -240,20 +257,11 @@ internal sealed class ExpertSource : Preview
             scene.Road.LaneWidth,
             scene.Road.Rows,
             CheckSpot,
-            ContinuousSearch: scene.Road.Traffic.Dynamic && scene.Script == ScenarioEvent.None);
+            ContinuousSearch: scene.Road.Traffic.Dynamic);
         outcome = expert.Process(input);
         searchExhausted = !scene.Road.Traffic.Dynamic && outcome.GoalCode == "поиск" &&
-            outcome.Target == null && outcome.Command.Gear == GearMode.Park;
+            outcome.Target == null && outcome.Command.Gear == GearMode.Park && pose.Speed == 0;
     }
-
-    private ExpertOutcome WaitForScript(ExpertOutcome decision) => decision with
-    {
-        Pose = pose,
-        Phase = "Ожидание манёвра другого автомобиля",
-        Stop = "Движущийся автомобиль должен завершить манёвр.",
-        Command = ControlCommand.Park("ожидание безопасного проезда"),
-        Event = null
-    };
 
     private bool SafePosition(VehiclePose next)
     {
@@ -321,7 +329,7 @@ internal sealed class ExpertSource : Preview
             scene.Start.Size.Length, scene.Start.Size.Width,
             Angle: pose.HeadingDegrees,
             Wheels: pose.SteeringDegrees,
-            Brake: safetyStop || now.Command.Gear == GearMode.Park,
+            Brake: safetyStop || now.Command.Gear == GearMode.Park || pose.Speed * accelerationValue < 0,
             Reverse: pose.Speed < 0);
 
         var paths = new List<Route>();
@@ -348,16 +356,18 @@ internal sealed class ExpertSource : Preview
                 scene.Start.Size.Length, scene.Start.Size.Width, Angle: plan.FinishPose.HeadingDegrees);
         }
 
-        string direction = safetyStop ? "Стоянка" : now.Command.Gear switch
-        {
-            GearMode.Drive => "Вперёд",
-            GearMode.Reverse => "Назад",
-            _ => "Стоянка"
-        };
-        int moving = !Finished && road?.TrafficMoving == true ? 1 : 0;
+        string direction = Math.Abs(pose.Speed) < 1e-4 ? "Стоянка" : pose.Speed > 0 ? "Вперёд" : "Назад";
+        int moving = Finished ? 0 : road?.MovingCount ?? 0;
         var observed = lastScans.SelectMany(row => row).Select(s => s.Observed).ToArray();
         var sensors = ReadSensors(bodies);
-        var frame = new Frame(driver, bodies, report!, sensors, paths.ToArray(), [],
+        // Доступность прямого проёма и возможность выполнить манёвр — разные проверки.
+        var view = report!;
+        var blocked = now.Assessments.Where(a => a.BlockedApproach.HasValue)
+            .Select(a => a.BlockedApproach!.Value).ToHashSet();
+        if (blocked.Count > 0)
+            view = view with { Candidates = view.Candidates.Select(c => blocked.Contains(c.Candidate.Gap)
+                ? c with { TrajectoryBlocked = true } : c).ToArray() };
+        var frame = new Frame(driver, bodies, view, sensors, paths.ToArray(), [],
             Finish: finish,
             Expert: BuildDecision(safetyStop ? now with
             {
@@ -379,7 +389,7 @@ internal sealed class ExpertSource : Preview
 
     private Sensor[] ReadSensors(Body[] bodies)
     {
-        var boxes = bodies.Select(b => b.Box).ToArray();
+        var targets = bodies.Select(b => new TrafficPose(b.X, b.Y, b.Length, b.Width, b.Angle)).ToArray();
         string[] names = ["Передний", "Передний правый", "Правый", "Задний правый",
             "Задний", "Задний левый", "Левый", "Передний левый"];
         var size = scene.Start.Size;
@@ -393,10 +403,28 @@ internal sealed class ExpertSource : Preview
             double edge = Math.Min(size.Length / 2 / Math.Max(1e-8, Math.Abs(Math.Cos(local))),
                 size.Width / 2 / Math.Max(1e-8, Math.Abs(Math.Sin(local))));
             var origin = new SensorPose(pose.X + cos * edge, pose.Y + sin * edge, scene.Start.SensorRange);
-            var distance = Parking.Physics.RaySensor.Cast(origin, angle, boxes);
-            PointF Point(double d) => new((float)(origin.X + cos * d), (float)(origin.Y + sin * d));
-            result[i] = new Sensor(names[i], Point(0), Point(origin.Range), [],
-                distance.HasValue ? Point(distance.Value) : null, distance,
+            // Дальний луч и короткий сектор парктроника. Точки границы
+            // сектора обрезаются по ближайшему отражению каждого луча.
+            var distance = Parking.Physics.RaySensor.CastBodies(origin, angle, targets);
+            double hitAngle = angle;
+            var near = new SensorPose(origin.X, origin.Y, Math.Min(2.5, origin.Range));
+            PointF Point(double d, double a) => new((float)(origin.X + Math.Cos(Geometry.Rad(a)) * d),
+                (float)(origin.Y + Math.Sin(Geometry.Rad(a)) * d));
+            var field = new PointF[10];
+            field[0] = Point(0, angle);
+            for (int k = -4; k <= 4; k++)
+            {
+                double a = angle + k * 4;
+                var echo = Parking.Physics.RaySensor.CastBodies(near, a, targets);
+                field[k + 5] = Point(echo ?? near.Range, a);
+                if (echo.HasValue && (!distance.HasValue || echo < distance))
+                {
+                    distance = echo;
+                    hitAngle = a;
+                }
+            }
+            result[i] = new Sensor(names[i], field[0], Point(origin.Range, angle), field,
+                distance.HasValue ? Point(distance.Value, hitAngle) : null, distance,
                 distance is null ? Reading.Clear : distance < .5 ? Reading.Danger :
                 distance < 1.5 ? Reading.Near : Reading.Safe);
         }
@@ -448,13 +476,12 @@ internal sealed class ExpertSource : Preview
             if (outcome?.Target == null) return null;
         }
         var gap = outcome!.Target!.Bounds;
-        double length = Math.Min(4.5, Math.Max(1.2, gap.Width - 0.35));
-        double width = Math.Min(1.8, Math.Max(0.8, gap.Height - 0.35));
-        double x = gap.X + gap.Width / 2, y = gap.Y + gap.Height / 2;
-        string id = "З" + nextExtra++;
-        var body = new Body(id, 3, 0x8597bc, x, y, length, width);
-        extraBodies.Add(body);
-        return $"Место {outcome.TargetId} перехвачено автомобилем {id}";
+        if (road == null || gap.Width < 4.5 || gap.Height < 1.8) return null;
+        double x = outcome.Trajectory?.FinishPose.X ?? gap.X + gap.Width / 2;
+        double left = Math.Clamp(x - 2.25, gap.X, gap.X + (gap.Width - 4.5));
+        var car = new ParkedCar("З" + nextExtra++, new Area(left, gap.Y + (gap.Height - 1.8) / 2, 4.5, 1.8));
+        return road.TrySchedule(new TrafficRequest(outcome.Target.Row, car, true))
+            ? $"Автомобиль {car.Id} начал подъезд к месту {outcome.TargetId}" : null;
     }
 
     public void ClearInjected()
