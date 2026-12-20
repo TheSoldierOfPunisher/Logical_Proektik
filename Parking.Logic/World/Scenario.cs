@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Parking.Logic.World;
 
-public record RoadOptions(int Length, double Width, double LaneWidth, int Rows, Settings Traffic);
+public record RoadOptions(int Length, double Width, double LaneWidth, int Rows, Settings Traffic, int Seed = 42);
 
 public record Scenario(RoadOptions Road, VehicleSettings Vehicle, bool Vertical, int Seed, ParkedCar[][] Cars)
 {

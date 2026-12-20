@@ -14,14 +14,19 @@ sealed class EnvironmentDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = MinimizeBox = false;
-        ClientSize = new Size(480, 532);
-        int y = 16;
+        ClientSize = new Size(490, 590);
+        int y = 10;
         NumericUpDown Field(string title, double value, int min, int max, bool fractional = false)
         {
-            var n = new NumericUpDown { Minimum = min, Maximum = max, DecimalPlaces = fractional ? 1 : 0,
-                Increment = fractional ? .1m : 1, Value = (decimal)value, Left = 320, Top = y, Width = 135 };
-            Controls.Add(new Label { Text = title, AutoSize = true, Left = 20, Top = y + 4 });
-            Controls.Add(n);
+            var n = new NumericUpDown
+            {
+                Minimum = min,
+                Maximum = max,
+                DecimalPlaces = fractional ? 1 : 0,
+                Increment = fractional ? .1m : 1,
+                Value = (decimal)value
+            };
+            Theme.FieldRow(this, title, n, y, 37, 18, 470, 166);
             y += 37;
             return n;
         }
@@ -34,10 +39,27 @@ sealed class EnvironmentDialog : Form
         var arrival = Field("Вероятность въезда за шаг, %", t.Arrival * 100, 0, 100);
         var departure = Field("Вероятность выезда за шаг, %", t.Departure * 100, 0, 100);
         var interval = Field("Длительность шага, с", t.IntervalSeconds, 1, 300);
-        var dynamicTraffic = new CheckBox { Text = "Динамические препятствия", Checked = t.Dynamic,
-            AutoSize = true, Left = 20, Top = y };
-        var access = new CheckBox { Text = "Учитывать блокировку второго ряда", Checked = t.CheckAccess,
-            AutoSize = true, Left = 20, Top = y + 32 };
+        var seed = Field("Код генерации (seed)", initial.Seed, 0, int.MaxValue);
+        var categories = Theme.Select(["Фильтр не подключён"], 0);
+        categories.Enabled = false;
+        Theme.FieldRow(this, "Категории транспорта", categories, y, 37, 18, 470, 166);
+        y += 37;
+        var dynamicTraffic = new CheckBox
+        {
+            Text = "Динамические препятствия",
+            Checked = t.Dynamic,
+            AutoSize = true,
+            Left = 20,
+            Top = y + 6
+        };
+        var access = new CheckBox
+        {
+            Text = "Учитывать блокировку второго ряда",
+            Checked = t.CheckAccess,
+            AutoSize = true,
+            Left = 20,
+            Top = y + 36
+        };
         void EnableFields()
         {
             arrival.Enabled = departure.Enabled = dynamicTraffic.Checked;
@@ -46,18 +68,26 @@ sealed class EnvironmentDialog : Form
         rows.ValueChanged += (_, _) => EnableFields();
         dynamicTraffic.CheckedChanged += (_, _) => EnableFields();
         EnableFields();
-        var note = new Label { Left = 20, Top = y + 70, Width = 440, Height = 88,
-            Text = "Изменение размеров, числа рядов или начальной заполненности пересоздаст карту и сбросит время. Заполненность задаёт вероятность размещения машины на каждые 6 м дороги." };
-        var apply = new Button { Text = "Применить", Bounds = new Rectangle(188, 480, 130, 35) };
-        var cancel = new Button { Text = "Отмена", Bounds = new Rectangle(330, 480, 125, 35), DialogResult = DialogResult.Cancel };
+        var note = new Label
+        {
+            Left = 18,
+            ForeColor = Theme.Muted,
+            Top = y + 72,
+            Width = 452,
+            Height = 76,
+            Text = "При смене размеров, числа рядов, заполненности или кода генерации карта и время сбросятся.\n\nЗаполненность задаёт вероятность появления машины на каждом участке дороги длиной 6 м."
+        };
+        var apply = new Button { Text = "Применить" };
+        var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel };
         Controls.AddRange([dynamicTraffic, access, note, apply, cancel]);
+        Theme.Dialog(this, apply, cancel);
         AcceptButton = apply;
         CancelButton = cancel;
         apply.Click += (_, _) =>
         {
             Result = new((int)length.Value, (double)width.Value, (double)lane.Value, (int)rows.Value,
                 new((double)fill.Value / 100, (double)arrival.Value / 100, (double)departure.Value / 100,
-                    (int)interval.Value, dynamicTraffic.Checked, access.Checked));
+                    (int)interval.Value, dynamicTraffic.Checked, access.Checked), (int)seed.Value);
             DialogResult = DialogResult.OK;
         };
     }

@@ -1,5 +1,6 @@
 using Parking.Contracts;
 using Parking.Logic.World;
+using LogicScenario = Parking.Logic.World.Scenario;
 
 namespace Parking.WinForms;
 
@@ -11,9 +12,9 @@ sealed class MapEditorDialog : Form
     }
 
     private readonly CarEditor editor;
-    public Scenario Result => editor.Draft;
+    public LogicScenario Result => editor.Draft;
 
-    public MapEditorDialog(Scenario scenario)
+    public MapEditorDialog(LogicScenario scenario)
     {
         editor = new(scenario);
         Text = "Редактор парковки";

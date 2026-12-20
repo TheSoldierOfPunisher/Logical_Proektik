@@ -35,8 +35,11 @@ public sealed class ParkingRoad
         remainder = TimeSpan.Zero;
     }
 
-    internal ParkingRoad(RoadOptions config, ParkedCar[][] cars, int seed)
+    public ParkingRoad(RoadOptions config, ParkedCar[][] cars, int seed, ITrafficPhysics? physics = null)
     {
+        if (cars.Length != config.Rows || config.Rows is < 1 or > 2)
+            throw new ArgumentException("Количество рядов не соответствует карте.", nameof(cars));
+        this.physics = physics;
         ConfigureTraffic(config.Traffic);
         rows = cars.Select((row, i) =>
         {
