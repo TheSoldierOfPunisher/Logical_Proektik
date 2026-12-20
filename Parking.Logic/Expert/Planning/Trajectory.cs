@@ -42,6 +42,7 @@ public sealed record PlannedTrajectory(
     PointD StartPose,
     VehiclePose FinishPose)
 {
+    public bool Feasible { get; init; } = true;
     public double TotalLength => Points.Count == 0 ? 0 : Points[^1].Distance;
     public bool HasReverseStage => Segments.Any(s => s.Gear == GearMode.Reverse);
 

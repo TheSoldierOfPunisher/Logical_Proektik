@@ -401,6 +401,106 @@ var examples = Scenario.Examples();
         "Эксперт: автомобиль в границах места с выровненным курсом");
     Console.WriteLine($"OK  Эксперт: цикл завершён за {stages.Count} этапов ({string.Join(" → ", stages)})");
 }
+{
+    // Широкий промежуток 10.9 м на пользовательской карте: подъезд не должен
+    // уводить автомобиль за пределы дороги, а переключение на задний ход — дребезжать.
+    var hatch = new VehicleSize(3.7, 1.7, .5);
+    var cars = new[]
+    {
+        new[]
+        {
+            new ParkedCar("L1", new Area(0, 6.35, 4.5, 1.8)),
+            new ParkedCar("L2", new Area(4.5, 6.35, 4.6, 1.8)),
+            new ParkedCar("R1", new Area(20.0, 6.35, 4.5, 1.8)),
+            new ParkedCar("R2", new Area(24.5, 6.35, 4.5, 1.8)),
+            new ParkedCar("R3", new Area(29.0, 6.35, 3.0, 1.8))
+        },
+        new[]
+        {
+            new ParkedCar("B1", new Area(0, 8.85, 4.5, 1.8)),
+            new ParkedCar("B2", new Area(4.5, 8.85, 4.5, 1.8)),
+            new ParkedCar("B3", new Area(9.0, 8.85, 4.5, 1.8)),
+            new ParkedCar("B4", new Area(13.5, 8.85, 4.5, 1.8)),
+            new ParkedCar("B5", new Area(18.0, 8.85, 4.5, 1.8)),
+            new ParkedCar("B6", new Area(22.5, 8.85, 4.5, 1.8)),
+            new ParkedCar("B7", new Area(27.0, 8.85, 5.0, 1.8))
+        }
+    };
+    var sc = new Scenario(
+        new RoadOptions(32, 6, 2.5, 2, new Settings(Dynamic: false), 42),
+        new VehicleSettings(hatch, 10, 4.4, Heading.East, 14, 5, 10),
+        false, 42, cars);
+    var maps = ExpertMaps(sc);
+    var spotAnalyzer = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var start = new VehiclePose(10, 4.4, 0);
+    var car = new VehicleKinematics(start, new ManoeuvrePlanner(hatch, 10).Wheelbase);
+    ExpertOutcome? last = null;
+    var stages = new List<string>();
+    bool returnedToApproach = false;
+    bool leftMap = false;
+    for (int i = 0; i < 900; i++)
+    {
+        var input = ExpertInputFor(sc, maps, spotAnalyzer, car.Pose);
+        last = expert.Process(input);
+        if (last.Command.Gear != GearMode.Park && last.Command.Speed > 0)
+        {
+            if (stages.Count == 0 || stages[^1] != last.ManoeuvreCode) stages.Add(last.ManoeuvreCode);
+            car.Apply(last.Command, TimeSpan.FromMilliseconds(100));
+        }
+        else if (last.Command.Gear == GearMode.Park)
+        {
+            car.Apply(last.Command, TimeSpan.FromMilliseconds(100));
+        }
+        var corners = Parking.Logic.Expert.Planning.Geometry.Corners(
+            car.Pose.X, car.Pose.Y, hatch.Length, hatch.Width, car.Pose.HeadingDegrees);
+        if (corners.Any(c => c.Y < -0.03 || c.Y > 11.03 || c.X < -0.03 || c.X > 32.03))
+            leftMap = true;
+        if (stages.Contains("заезд_вправо") &&
+            last.ManoeuvreCode is "подъезд_вперёд" or "подъезд_назад")
+            returnedToApproach = true;
+        if (last.Completed) break;
+    }
+    Check(last is { Completed: true, GoalCode: "завершено" },
+        "Эксперт: широкий промежуток — парковка завершена");
+    Check(!returnedToApproach, "Эксперт: широкий промежуток — нет возврата к подъезду");
+    Check(!leftMap, "Эксперт: широкий промежуток — автомобиль не выходит за карту");
+    Check(Math.Abs(car.Pose.Y - (6 + 2.5 / 2)) < 0.35 && Math.Abs(car.Pose.HeadingDegrees) < 3,
+        "Эксперт: широкий промежуток — автомобиль в границах места");
+    Console.WriteLine($"OK  Эксперт: широкий промежуток за {stages.Count} этапов ({string.Join(" → ", stages)})");
+}
+{
+    // Восстановление из смещённой и невыровненной позы: кривая подъезда не должна
+    // выводить кузов за проезжую часть, а парковка обязана завершиться.
+    var sc = examples["Один промежуток"];
+    var maps = ExpertMaps(sc);
+    var spotAnalyzer = new RoadAnalyzer(maps.Select(m => m.Lane).ToArray());
+    var expert = new ExpertSystem();
+    var start = new VehiclePose(21.5, 4.0, 12);
+    var car = new VehicleKinematics(start, new ManoeuvrePlanner(sc.Vehicle.Size, sc.Vehicle.MaxSpeed).Wheelbase);
+    ExpertOutcome? last = null;
+    bool leftRoad = false;
+    for (int i = 0; i < 700; i++)
+    {
+        var input = ExpertInputFor(sc, maps, spotAnalyzer, car.Pose);
+        last = expert.Process(input);
+        if (last.Command.Gear != GearMode.Park && last.Command.Speed > 0)
+            car.Apply(last.Command, TimeSpan.FromMilliseconds(100));
+        else if (last.Command.Gear == GearMode.Park)
+            car.Apply(last.Command, TimeSpan.FromMilliseconds(100));
+        var corners = Parking.Logic.Expert.Planning.Geometry.Corners(
+            car.Pose.X, car.Pose.Y, sc.Vehicle.Size.Length, sc.Vehicle.Size.Width, car.Pose.HeadingDegrees);
+        if (corners.Any(c => c.X < -0.03 || c.X > sc.Road.Length + 0.03 ||
+                c.Y < -0.03 || c.Y > sc.Road.Width + sc.Road.Rows * sc.Road.LaneWidth + 0.12))
+            leftRoad = true;
+        if (last.Completed) break;
+    }
+    Check(last is { Completed: true, GoalCode: "завершено" },
+        "Эксперт: восстановление из смещённой позы — парковка завершена");
+    Check(!leftRoad, "Эксперт: восстановление из смещённой позы — без выхода за карту");
+    Check(Math.Abs(car.Pose.Y - (6 + 2.5 / 2)) < 0.35 && Math.Abs(car.Pose.HeadingDegrees) < 3,
+        "Эксперт: восстановление из смещённой позы — автомобиль в месте");
+}
 
 sealed class TestTraffic : ITrafficPhysics
 {

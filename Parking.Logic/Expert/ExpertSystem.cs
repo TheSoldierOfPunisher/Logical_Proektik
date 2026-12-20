@@ -29,6 +29,8 @@ public sealed class ExpertSystem
     private string planSignature = "";
     private double progress;
     private int nearestHint;
+    private bool entryLatched;
+    private bool firstArcLatched;
 
     private bool completed;
     private string? completionResult;
@@ -62,6 +64,8 @@ public sealed class ExpertSystem
         planSignature = "";
         progress = 0;
         nearestHint = 0;
+        entryLatched = false;
+        firstArcLatched = false;
         completed = false;
         completionResult = null;
         replanText = "—";
@@ -96,6 +100,8 @@ public sealed class ExpertSystem
         // Планировщик зависит от габаритов и максимальной скорости автомобиля.
         var carSize = input.Settings.Size;
         var activePlanner = new ManoeuvrePlanner(carSize, input.Settings.MaxSpeed);
+        var planBounds = new PlanBounds(input.RoadLength, input.RoadWidth,
+            input.RoadWidth + input.Rows * input.LaneWidth);
         double length = carSize.Length, width = carSize.Width, margin = carSize.EndMargin;
 
         var given = new List<GivenFact>();
@@ -259,14 +265,16 @@ public sealed class ExpertSystem
         if (chosen != null)
         {
             string signature = SpotSignature(chosen.Target);
-            bool targetChanged = plan == null || planTargetId != chosen.Id;
+            bool targetChanged = plan == null || planTargetId != chosen.Id || !plan.Feasible;
             if (targetChanged || plan == null)
             {
-                plan = activePlanner.Plan(input.Pose, input.Settings, chosen.Target, input.Obstacles);
+                plan = activePlanner.Plan(input.Pose, input.Settings, chosen.Target, input.Obstacles, planBounds);
                 planTargetId = chosen.Id;
                 planSignature = signature;
                 progress = 0;
                 nearestHint = 0;
+                entryLatched = false;
+                firstArcLatched = false;
             }
             else
             {
@@ -276,10 +284,13 @@ public sealed class ExpertSystem
                 bool finished = completed && progress >= plan.TotalLength - 0.5;
                 if (!finished && (offPath > 0.85 || headingOff > 35 || signature != planSignature))
                 {
-                    plan = activePlanner.Plan(input.Pose, input.Settings, chosen.Target, input.Obstacles);
+                    plan = activePlanner.Plan(input.Pose, input.Settings, chosen.Target, input.Obstacles, planBounds);
                     planSignature = signature;
+                    planTargetId = chosen.Id;
                     progress = 0;
                     nearestHint = 0;
+                    entryLatched = false;
+                    firstArcLatched = false;
                 }
                 else
                 {
@@ -288,7 +299,7 @@ public sealed class ExpertSystem
                     progress = Math.Min(progress, plan.TotalLength);
                 }
             }
-            plan ??= activePlanner.Plan(input.Pose, input.Settings, chosen.Target, input.Obstacles);
+            plan ??= activePlanner.Plan(input.Pose, input.Settings, chosen.Target, input.Obstacles, planBounds);
 
             var gap = chosen.Target.Bounds;
             var corners = Geometry.Corners(input.Pose.X, input.Pose.Y, length, width, input.Pose.HeadingDegrees);
@@ -302,14 +313,16 @@ public sealed class ExpertSystem
             bool stopped = Math.Abs(input.Pose.Speed) <= 0.03;
             double distToStart = Geometry.Distance(input.Pose.X, input.Pose.Y, plan!.StartPose.X, plan.StartPose.Y);
             bool hasReverse = plan.HasReverseStage;
-            bool entryStarted = hasReverse
-                ? ((distToStart <= 0.14 && Math.Abs(input.Pose.Speed) < 0.35) ||
-                   progress >= plan.EntryStartDistance - 0.04 && plan.EntryStartDistance <= 0.05) ||
-                  progress > plan.EntryStartDistance + 0.06
-                : true;
+            double headingNorm = Math.Abs(Geometry.NormalizeDegrees(input.Pose.HeadingDegrees));
+            bool canStartEntry = hasReverse &&
+                ((distToStart <= 0.12 && Math.Abs(input.Pose.Speed) <= 0.6 && headingNorm <= 10) ||
+                 progress > plan.EntryStartDistance + 0.06);
+            if (canStartEntry) entryLatched = true;
+            bool entryStarted = hasReverse && entryLatched;
             bool atStart = distToStart <= 0.16;
             bool hasFirstArc = plan.FirstArcEndDistance > plan.EntryStartDistance + 1e-4;
-            bool firstArcDone = hasFirstArc && progress >= plan.FirstArcEndDistance - 0.03;
+            if (hasFirstArc && progress >= plan.FirstArcEndDistance - 0.03) firstArcLatched = true;
+            bool firstArcDone = hasFirstArc && firstArcLatched;
             obstacleOnPath = DetectObstacle(plan, progress, input.Pose, carSize, input.Obstacles, out obstacleNote);
 
             string sid = chosen.Id;
@@ -360,6 +373,8 @@ public sealed class ExpertSystem
             planTargetId = null;
             progress = 0;
             nearestHint = 0;
+            entryLatched = false;
+            firstArcLatched = false;
             if (!completed) completionResult = null;
             previousTarget = null;
             previousTargetId = null;
@@ -417,6 +432,11 @@ public sealed class ExpertSystem
 
         // ── 6. Управляющая команда для физического модуля ──────────────────────
         var command = BuildCommand(modeCode, input, plan, progress, activePlanner, goalCode, obstacleNote, out string phaseText);
+        if (plan != null && !plan.Feasible && command.Gear != GearMode.Park)
+            command = ControlCommand.Park("нет допустимой траектории в границах дороги");
+        if (plan != null && command.Gear != GearMode.Park &&
+            !NextStepInsideBounds(input.Pose, command, activePlanner.Wheelbase, carSize, planBounds, modeCode))
+            command = ControlCommand.Park("защита границы дороги");
 
         // Завершение парковки.
         if (goalCode == "завершено" && !completed)
@@ -642,11 +662,11 @@ public sealed class ExpertSystem
                 }
                 double dist = Geometry.Distance(pose.X, pose.Y, plan.StartPose.X, plan.StartPose.Y);
                 phase = reverse ? "Подъезд задним ходом к точке старта" : "Подъезд вперёд к точке старта";
-                if (dist <= 0.06)
+                if (dist <= 0.05)
                     return ControlCommand.Park("точка старта достигнута");
                 double cruise = reverse ? planner.SlowSpeed : planner.CruiseSpeed;
                 double speed = Math.Min(cruise, Math.Max(0.08, dist * 1.4));
-                double steer = FollowSteering(plan, progress, pose, reverse);
+                double steer = FollowSteering(plan, modeCode, progress, pose, reverse);
                 var gear = reverse ? GearMode.Reverse : GearMode.Drive;
                 double brake = 0;
                 return MakeMoveCommand(gear, speed, steer, brake);
@@ -662,7 +682,7 @@ public sealed class ExpertSystem
                 phase = modeCode == "назад_вправо" ? "Заезд задним ходом: руль вправо" : "Выравнивание задним ходом: руль влево";
                 double speed = planner.SlowSpeed;
                 if (progress >= plan.TotalLength - 0.12) speed = Math.Min(speed, 0.18);
-                double steer = FollowSteering(plan, progress, pose, true);
+                double steer = FollowSteering(plan, modeCode, progress, pose, true);
                 return MakeMoveCommand(GearMode.Reverse, speed, steer, 0);
             }
             case "выравнивание":
@@ -675,7 +695,7 @@ public sealed class ExpertSystem
                     bool reverse = ahead?.Gear == GearMode.Reverse;
                     double rem = plan.TotalLength - progress;
                     double speed = Math.Min(planner.SlowSpeed, Math.Max(0.12, rem * 0.9));
-                    double steer = FollowSteering(plan, progress, pose, reverse);
+                    double steer = FollowSteering(plan, "выравнивание", progress, pose, reverse);
                     return MakeMoveCommand(reverse ? GearMode.Reverse : GearMode.Drive, speed, steer, 0);
                 }
                 double heading = Geometry.NormalizeDegrees(pose.HeadingDegrees);
@@ -713,24 +733,88 @@ public sealed class ExpertSystem
         return new ControlCommand(gear, Math.Max(0, speed), steeringDegrees, brake, text);
     }
 
-    private static double FollowSteering(PlannedTrajectory plan, double progress, VehiclePose pose, bool reverse)
+    private static bool NextStepInsideBounds(VehiclePose pose, ControlCommand command, double wheelbase,
+        VehicleSize size, PlanBounds bounds, string modeCode)
     {
-        if (plan.Points.Count == 0) return 0;
-        double lookahead = Math.Min(plan.TotalLength, progress + 0.55);
-        var target = plan.AtDistance(Math.Max(lookahead, progress + 0.2)) ?? plan.Points[^1];
-        var current = plan.AtDistance(Math.Min(plan.TotalLength, progress + 0.06)) ?? plan.Points[^1];
-        double feedforward = current.SteeringDegrees;
-        double dx = target.X - pose.X, dy = target.Y - pose.Y;
-        double steer = feedforward;
-        if (Math.Abs(dx) + Math.Abs(dy) > 0.05)
+        var probe = new VehicleKinematics(pose, wheelbase);
+        probe.Apply(command, TimeSpan.FromSeconds(0.08));
+        var corners = Geometry.Corners(probe.Pose.X, probe.Pose.Y, size.Length, size.Width,
+            probe.Pose.HeadingDegrees);
+        bool insideWorld = corners.All(c =>
+            c.X >= -0.03 && c.X <= bounds.Length + 0.03 &&
+            c.Y >= -0.03 && c.Y <= bounds.TotalHeight + 0.12);
+        if (!insideWorld) return false;
+        if (modeCode is "вперёд_к_старту" or "назад_к_старту")
         {
-            double motionAngle = Geometry.Deg(Math.Atan2(dy, dx));
-            double desiredHeading = reverse ? Geometry.NormalizeDegrees(motionAngle + 180) : motionAngle;
-            double error = Geometry.NormalizeDegrees(desiredHeading - pose.HeadingDegrees);
-            double kp = reverse ? -1.6 : 1.6;
-            steer = feedforward + Math.Clamp(kp * error, -25, 25);
+            bool insideRoad = corners.All(c =>
+                c.X >= -0.03 && c.X <= bounds.Length + 0.03 &&
+                c.Y >= -0.03 && c.Y <= bounds.RoadWidth + 0.08);
+            if (!insideRoad) return false;
         }
-        return Math.Clamp(steer, -55, 55);
+        return true;
+    }
+
+    private static ManoeuvreSegment? FindModeSegment(PlannedTrajectory plan, string modeCode, double progress)
+    {
+        string? code = modeCode switch
+        {
+            "вперёд_к_старту" => "подъезд_вперёд",
+            "назад_к_старту" => "подъезд_назад",
+            "назад_вправо" => "заезд_вправо",
+            "назад_влево" => "выравнивание_влево",
+            _ => null
+        };
+        if (code != null)
+        {
+            var exact = plan.Segments.FirstOrDefault(s => s.Code == code);
+            if (exact != null) return exact;
+            if (modeCode is "вперёд_к_старту" or "назад_к_старту")
+                return plan.Segments.FirstOrDefault(s => s.Code is "подъезд_вперёд" or "подъезд_назад");
+            var gear = modeCode == "вперёд_к_старту" ? GearMode.Drive : GearMode.Reverse;
+            return plan.Segments.LastOrDefault(s => s.Gear == gear);
+        }
+        return plan.Segments.FirstOrDefault(s =>
+                   progress >= s.StartDistance - 0.03 && progress <= s.EndDistance + 0.03)
+               ?? plan.Segments.LastOrDefault();
+    }
+
+    private static PathPoint SegmentPoint(ManoeuvreSegment segment, double distance)
+    {
+        var points = segment.Points;
+        if (distance <= points[0].Distance) return points[0];
+        for (int i = 1; i < points.Count; i++)
+        {
+            if (points[i].Distance < distance) continue;
+            var a = points[i - 1];
+            var b = points[i];
+            double span = b.Distance - a.Distance;
+            double t = span < 1e-9 ? 1 : Math.Clamp((distance - a.Distance) / span, 0, 1);
+            return b with
+            {
+                X = a.X + (b.X - a.X) * t,
+                Y = a.Y + (b.Y - a.Y) * t,
+                HeadingDegrees = a.HeadingDegrees +
+                    Geometry.NormalizeDegrees(b.HeadingDegrees - a.HeadingDegrees) * t,
+                Distance = distance
+            };
+        }
+        return points[^1];
+    }
+
+    private static double FollowSteering(PlannedTrajectory plan, string modeCode,
+        double progress, VehiclePose pose, bool reverse)
+    {
+        var segment = FindModeSegment(plan, modeCode, progress);
+        if (segment == null || segment.Points.Count == 0) return 0;
+        double pathDistance = Math.Clamp(progress, segment.StartDistance, segment.EndDistance);
+        var pathPoint = SegmentPoint(segment, pathDistance);
+        double theta = Geometry.Rad(pathPoint.HeadingDegrees);
+        double dx = pose.X - pathPoint.X, dy = pose.Y - pathPoint.Y;
+        double lateral = -dx * Math.Sin(theta) + dy * Math.Cos(theta);
+        double headingError = Geometry.NormalizeDegrees(pose.HeadingDegrees - pathPoint.HeadingDegrees);
+        double feedbackSign = reverse ? -1 : 1;
+        double steer = pathPoint.SteeringDegrees - 45.0 * lateral - feedbackSign * 2.0 * headingError;
+        return Math.Clamp(steer, -70, 70);
     }
 
     private static string BuildPhaseText(string maneuverCode, SpotData? chosen, PlannedTrajectory? plan, double progress)
