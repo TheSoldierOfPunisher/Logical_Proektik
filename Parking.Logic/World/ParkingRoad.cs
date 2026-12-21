@@ -103,7 +103,7 @@ public sealed class ParkingRoad
             remainder = TimeSpan.Zero;
             if (!options.Dynamic) continue;
             if (active == null) RequestMove();
-            oncoming?.TryEnter(options.Arrival, driver);
+            oncoming?.TryEnter(options.Arrival, driver, options.FilterSize());
         }
     }
 

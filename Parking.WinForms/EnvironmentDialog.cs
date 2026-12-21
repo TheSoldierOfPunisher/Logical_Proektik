@@ -40,10 +40,15 @@ sealed class EnvironmentDialog : Form
         var departure = Field("Вероятность выезда за шаг, %", t.Departure * 100, 0, 100);
         var interval = Field("Длительность шага, с", t.IntervalSeconds, 1, 300);
         var seed = Field("Код генерации (seed)", initial.Seed, 0, int.MaxValue);
-        var categories = Theme.Select(["Фильтр не подключён"], 0);
-        categories.Enabled = false;
+        var categories = Theme.Select(["Все категории", .. Fleet.Names], (t.VehicleModel ?? -1) + 1);
         Theme.FieldRow(this, "Категории транспорта", categories, y, 37, 18, 470, 166);
         y += 37;
+        void FitCategory()
+        {
+            if (categories.SelectedIndex > 0)
+                lane.Value = Math.Max(lane.Value, (decimal)Fleet.Sizes[categories.SelectedIndex - 1].W);
+        }
+        categories.SelectedIndexChanged += (_, _) => FitCategory();
         var dynamicTraffic = new CheckBox
         {
             Text = "Динамические препятствия",
@@ -75,7 +80,7 @@ sealed class EnvironmentDialog : Form
             Top = y + 72,
             Width = 452,
             Height = 76,
-            Text = "При смене размеров, числа рядов, заполненности или кода генерации карта и время сбросятся.\n\nЗаполненность задаёт вероятность появления машины на каждом участке дороги длиной 6 м."
+            Text = "При смене размеров, числа рядов, категории, заполненности или кода генерации карта и время сбросятся.\n\nЗаполненность задаёт вероятность появления машины на каждом участке дороги длиной 6 м."
         };
         var apply = new Button { Text = "Применить" };
         var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel };
@@ -85,9 +90,11 @@ sealed class EnvironmentDialog : Form
         CancelButton = cancel;
         apply.Click += (_, _) =>
         {
+            FitCategory();
             Result = new((int)length.Value, (double)width.Value, (double)lane.Value, (int)rows.Value,
                 new((double)fill.Value / 100, (double)arrival.Value / 100, (double)departure.Value / 100,
-                    (int)interval.Value, dynamicTraffic.Checked, access.Checked), (int)seed.Value);
+                    (int)interval.Value, dynamicTraffic.Checked, access.Checked,
+                    categories.SelectedIndex == 0 ? null : categories.SelectedIndex - 1), (int)seed.Value);
             DialogResult = DialogResult.OK;
         };
     }

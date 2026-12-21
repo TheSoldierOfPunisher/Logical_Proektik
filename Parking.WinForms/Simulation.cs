@@ -55,6 +55,39 @@ internal record Scenario(RoadOptions Road, VehicleSettings Start, int Model, int
     public Area Lane(int index) => new(0, Road.Width + Road.LaneWidth * index, Road.Length, Road.LaneWidth);
     public double Across => Road.Width + Road.Rows * Road.LaneWidth;
 
+    public Scenario Reshuffle() => this with
+    {
+        Road = Road with { Seed = Random.Shared.Next() },
+        Objects = null, Script = ScenarioEvent.None
+    };
+
+    // Сохраняем размеры улицы, если кузов помещается. При поперечном
+    // старте оставляем место для перекладки руля в несколько приёмов.
+    public Scenario FitVehicle()
+    {
+        var size = Start.Size;
+        bool across = Start.Direction is Heading.North or Heading.South;
+        double diagonal = Math.Sqrt(size.Length * size.Length + size.Width * size.Width);
+        double required = across ? diagonal + 1 : size.Width + .6;
+        double width = Math.Max(Road.Width, Math.Ceiling(required * 10) / 10);
+        // Во время выравнивания угол длинного кузова описывает более широкую дугу.
+        double sweep = Math.Sqrt(Math.Pow(8 + size.Width / 2, 2) + Math.Pow(size.Length / 2, 2)) - 8 - size.Width / 2;
+        double lane = Math.Max(Road.LaneWidth, Math.Ceiling((size.Width + sweep + .18) * 10) / 10);
+        double dx = across ? diagonal / 2 + .1 : size.Length / 2;
+        double dy = across ? diagonal / 2 + .08 : size.Width / 2 + .25;
+        var start = Start with
+        {
+            X = Math.Clamp(Start.X, dx, Road.Length - dx),
+            Y = Math.Clamp(Start.Y, dy, width - dy)
+        };
+        if (width == Road.Width && lane == Road.LaneWidth) return this with { Start = start };
+        var objects = Objects?.Select(b => b.Y < Road.Width ? b : b with
+        {
+            Y = b.Y + width - Road.Width + (b.Y - Road.Width >= Road.LaneWidth ? 1.5 : .5) * (lane - Road.LaneWidth)
+        }).ToArray();
+        return this with { Start = start, Road = Road with { Width = width, LaneWidth = lane }, Objects = objects };
+    }
+
     public Map[] Validate()
     {
         if (Road.Length is < 16 or > 200 || Road.Rows is < 1 or > 2 || Road.Width is < 3 or > 16 ||
@@ -111,7 +144,9 @@ internal class Preview : ISource, ISensorSystem
                 .Select(b =>
                 {
                     initialBodies.Add($"{i + 1}:{b.Id}", b);
-                    return new ParkedCar(b.Id, b.Box);
+                    // Без позы машина носом на запад разворачивалась бы перед выездом.
+                    return new ParkedCar(b.Id, b.Box, b.Angle == 180
+                        ? new TrafficPose(b.X, b.Y, b.Length, b.Width, 180) : null);
                 }).ToArray()).ToArray();
             road = new(o, cars, o.Seed, traffic);
         }

@@ -250,7 +250,7 @@ internal sealed class MainForm : Form
         var car = f.Driver;
         double x = canvas.Vertical ? car.Y : car.X;
         double y = canvas.Vertical ? current.Road.Length - car.X : car.Y;
-        string[] values = [Value(f.Speed,"м/с"),f.Direction??"—",Value(f.Acceleration,"м/с²"),Value(f.Distance,"м"),
+        string[] values = [Value(f.Speed * 3.6,"км/ч"),f.Direction??"—",Value(f.Acceleration,"м/с²"),Value(f.Distance,"м"),
             Value(x,"м"),Value(y,"м"),$"{((car.Angle-(canvas.Vertical?90:0))%360+360)%360:F1}°",
             f.Steering.HasValue ? $"{car.Wheels:F1}°" : "—",f.Moving?.ToString()??"—",f.Report.Candidates.Length.ToString(),
             f.Sensors.Length==0?"—":f.Sensors.Length.ToString(),Value(f.Closest,"м")];
@@ -538,7 +538,7 @@ internal sealed class MainForm : Form
         }
         scenario.Text = presets[index] + "   ▾";
         positionTitle.Text = $"Позиция авто   {f.Driver.X:F1} м";
-        slider.Enabled = preview && !f.Completed;
+        slider.Enabled = preview;
         if (selectedPage == 0) ShowPlaces(f);
         info.Text = $"{current.Road.Length} м   ·   {(current.Road.Rows == 1 ? "Один ряд" : "Два ряда")}";
     }
@@ -644,18 +644,26 @@ internal sealed class MainForm : Form
         updating = false;
     }
     bool CanReplace() => !edited || MessageBox.Show(this, "Заменить карту? Несохранённые изменения пропадут.", "Смена сценария", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    Scenario RandomScene()
+    {
+        // У встроенных карт машины заданы вручную, а генератор выключен.
+        // После настройки улицы используем именно введённые параметры, включая 0%.
+        var sourceScene = current;
+        if (index < DemoScenarios.RandomIndex && current.Objects != null)
+            sourceScene = current with { Road = current.Road with { Traffic = Scenario.Default.Road.Traffic } };
+        return sourceScene.Reshuffle() with { Vertical = canvas.Vertical };
+    }
     void NewRoad()
     {
         if (!CanReplace()) return;
-        var random = index == DemoScenarios.RandomIndex
-            ? current with { Road = current.Road with { Seed = Random.Shared.Next() }, Objects = null, Script = ScenarioEvent.None }
-            : DemoScenarios.Create(DemoScenarios.RandomIndex);
-        LoadScene(random, DemoScenarios.RandomIndex);
+        LoadScene(RandomScene(), DemoScenarios.RandomIndex);
     }
     void Preset(int i)
     {
         if (!CanReplace()) return;
-        var s = DemoScenarios.Create(i);
+        var s = i == DemoScenarios.RandomIndex
+            ? RandomScene()
+            : DemoScenarios.Create(i);
         if (i == DemoScenarios.CustomIndex)
         {
             Run(false);
@@ -676,28 +684,25 @@ internal sealed class MainForm : Form
         if (next == current.Road) return;
 
         if (source is Preview p && p.CanAdvance && next == (current.Road with { Traffic = next.Traffic }) &&
-            next.Traffic.InitialOccupancy == current.Road.Traffic.InitialOccupancy)
+            next.Traffic.InitialOccupancy == current.Road.Traffic.InitialOccupancy &&
+            next.Traffic.VehicleModel == current.Road.Traffic.VehicleModel)
         {
             edited = true; p.Configure(next.Traffic); canvas.Scene = current with { Road = next };
             step.Text = $"Шаг +{next.Traffic.IntervalSeconds} с"; index = DemoScenarios.CustomIndex; UpdatePanels(); Log("Параметры движения обновлены"); return;
         }
         if (current.Objects != null && MessageBox.Show(this, "Заменить ручную карту сгенерированной?", "Окружение", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
         if (current.Objects == null && !CanReplace()) return;
-        var a = current.Driver.Box;
-        if (a.Height > next.Width) { MessageBox.Show(this, "Измените ширину дороги или ориентацию автомобиля."); return; }
-        var updated = current with
+        var updated = (current with
         {
-            Road = next,
-            Objects = null,
-            Script = ScenarioEvent.None,
-            Start = current.Start with
-            {
-                X = Math.Clamp(current.Start.X, a.Width / 2, next.Length - a.Width / 2),
-                Y = Math.Clamp(current.Start.Y, a.Height / 2, next.Width - a.Height / 2)
-            }
-        };
+            Vertical = canvas.Vertical, Road = next, Objects = null, Script = ScenarioEvent.None
+        }).FitVehicle();
         LoadScene(updated, DemoScenarios.CustomIndex);
-        if (current == updated) edited = true;
+        if (current == updated)
+        {
+            edited = true;
+            if (updated.Road != next)
+                Log($"Под габариты автомобиля · дорога {updated.Road.Width:F1} м · ряд {updated.Road.LaneWidth:F1} м");
+        }
     }
     void VehicleSettingsDialog()
     {
@@ -712,7 +717,18 @@ internal sealed class MainForm : Form
             Tint = dialog.PaintColor.ToArgb(),
             Start = canvas.Vertical ? dialog.Result.Rotate(layout) : dialog.Result
         };
+        next = (next with { Vertical = canvas.Vertical }).FitVehicle();
         if (next == current) return;
+        if (next.Road != current.Road)
+        {
+            LoadScene(next, index);
+            if (current == next)
+            {
+                edited = true;
+                Log($"Под габариты автомобиля · дорога {next.Road.Width:F1} м · ряд {next.Road.LaneWidth:F1} м");
+            }
+            return;
+        }
         if (source is Preview preview)
         {
             try

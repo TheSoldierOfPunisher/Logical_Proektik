@@ -12,11 +12,11 @@ public sealed class OncomingTraffic(double length, double roadWidth, int seed)
     private int number;
     public ParkedCar? Current { get; private set; }
 
-    public void TryEnter(double probability, Area? driver)
+    public void TryEnter(double probability, Area? driver, VehicleSize? filter = null)
     {
         if (vehicle != null || roadWidth < 6 || length < 12 || probability <= 0 ||
             random.NextDouble() > 1 - Math.Pow(1 - probability, 5)) return;
-        var size = random.Next(4) switch
+        var size = filter ?? random.Next(4) switch
         {
             0 => new VehicleSize(2.2, .8, .3),
             1 => new VehicleSize(3.7, 1.7, .3),

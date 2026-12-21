@@ -221,6 +221,19 @@ internal sealed class Canvas : Control
         Reading.Danger => Color.Tomato,
         _ => Color.Silver
     };
+    // Пунктир со стрелкой на почти нулевой линии роняет GDI+ (ExternalException),
+    // поэтому убираем слипшиеся точки и не рисуем совсем короткий остаток пути.
+    static PointF[] Drawable(PointF[] source)
+    {
+        var result = new List<PointF>();
+        foreach (var p in source)
+            if (result.Count == 0 || Math.Abs(p.X - result[^1].X) + Math.Abs(p.Y - result[^1].Y) >= .05f)
+                result.Add(p);
+        float length = 0;
+        for (int i = 1; i < result.Count; i++)
+            length += Math.Abs(result[i].X - result[i - 1].X) + Math.Abs(result[i].Y - result[i - 1].Y);
+        return length >= .3f ? [.. result] : [];
+    }
     void Trajectories(Graphics g)
     {
         if (On("Траектории"))
@@ -232,10 +245,11 @@ internal sealed class Canvas : Control
                 using var pen = Stroke(c, .095f, path.Planned);
                 using var shade = new SolidBrush(Color.FromArgb(54, c));
                 if (On("Область кузова") && path.Envelope.Length >= 3) g.FillPolygon(shade, path.Envelope);
-                if (path.Points.Length < 2) continue;
+                var points = Drawable(path.Points);
+                if (points.Length < 2) continue;
                 if (On("Стрелки")) pen.EndCap = LineCap.ArrowAnchor;
-                g.DrawLines(pen, path.Points);
-                if (On("Точки манёвра")) foreach (var p in new[] { path.Points[0], path.Points[^1] })
+                g.DrawLines(pen, points);
+                if (On("Точки манёвра")) foreach (var p in new[] { points[0], points[^1] })
                 { using var marker = new SolidBrush(c); g.FillEllipse(marker, p.X - .11f, p.Y - .11f, .22f, .22f); }
             }
             if (!Data.Completed && On("Конечная позиция") && Data.Finish is Body end)

@@ -886,6 +886,88 @@ static void CheckNarrowParking()
     }
 }
 
+// Регрессии: цель не должна метаться при изменении обзора, а курс на запад поддерживается.
+foreach (var (range, west, name) in new[]
+{
+    (14d, false, "Эксперт: выбранная цель удерживается при частичной потере обзора"),
+    (24d, true, "Эксперт: парковка машины, смотрящей на запад"),
+})
+{
+    double[] taken = [0, 4.5, 27, 31.5];
+    var regMaps = new[] { 6d, 8.5 }.Select(top => new Map(36, 11, new Area(0, top, 36, 2.5), [],
+        taken.Select((x, i) => new ParkedCar($"{top}-{i}", new Area(x, top + .35, 4.5, 1.8))).ToArray())).ToArray();
+    var regConfig = new VehicleSettings(new VehicleSize(4.5, 1.8, .5), 18, 4.5,
+        west ? Heading.West : Heading.East, range, 5, 10);
+    var regExpert = new ExpertSystem();
+    var regSensor = new RaySensor();
+    var regAnalyzer = new RoadAnalyzer(regMaps.Select(m => m.Lane).ToArray());
+    var regVehicle = new VehicleKinematics(new VehiclePose(18, 4.5, west ? 180 : 0), 2.7, regConfig);
+    var boxes = regMaps.SelectMany(m => m.Cars).Select(c => c.Bounds).ToArray();
+    bool done = false;
+    for (int step = 0; step < 2400 && !done; step++)
+    {
+        var pose = regVehicle.Pose;
+        var eye = new SensorPose(pose.X, pose.Y, range);
+        var regReport = regAnalyzer.Observe(pose.X, regConfig.Size, regMaps.Select(m => regSensor.Scan(eye, m).ToArray()).ToArray());
+        var seen = regMaps.SelectMany(m => m.Cars).Where(c => new[] { c.Bounds.X, c.Bounds.X + c.Bounds.Width }.Any(x =>
+                RaySensor.Visible(eye, x, c.Bounds.Y, boxes, c.Bounds)))
+            .Select(c => new ExpertObstacle(c.Id, c.Bounds)).ToArray();
+        var outcome = regExpert.Process(new ExpertInput(regReport, seen, pose, regConfig, 36, 6, 2.5, 2, regAnalyzer.CheckSpot));
+        done = outcome.Completed;
+        if (!done) regVehicle.Apply(outcome.Command, TimeSpan.FromMilliseconds(50));
+    }
+    Check(done, name);
+}
+
+CheckVehicleSettings();
+
+static void CheckVehicleSettings()
+{
+    // Проверяем не только исходную генерацию, но и заявки на въезд после неё.
+    for (int model = 0; model < Settings.VehicleSizes.Length; model++)
+    {
+        var filter = new Settings(1, 1, 0, VehicleModel: model);
+        var populated = WorldMap.Generate(54, filter, 42, 6, 3).Snapshot();
+        var incoming = WorldMap.Generate(54, filter with { InitialOccupancy = 0 }, 42, 6, 3).Requests(1);
+        var (length, width) = Settings.VehicleSizes[model];
+        Check(populated.Cars.Length > 0 && incoming.Count > 0 &&
+            populated.Cars.Concat(incoming.Select(r => r.Car)).All(c => c.Bounds.Width == length && c.Bounds.Height == width),
+            $"Категория {model}: габариты при генерации и въезде");
+    }
+
+    foreach (int model in new[] { 0, 3, 12 })
+    foreach (var heading in new[] { Heading.North, Heading.South })
+    {
+        var (length, width) = Settings.VehicleSizes[model];
+        double roadWidth = model == 12 ? 8.2 : 6;
+        var lane = new Area(0, roadWidth, 36, 3.2);
+        var world = new Map(36, roadWidth + lane.Height, lane, [], []);
+        var config = new VehicleSettings(new(length, width, .5), 10, roadWidth / 2, heading, 14, 5, 5 / 3.6);
+        var vehicle = new VehicleKinematics(new VehiclePose(10, config.Y, heading == Heading.North ? -90 : 90),
+            length * .6, config);
+        var observer = new RoadAnalyzer([lane]);
+        var sensor = new RaySensor();
+        var expert = new ExpertSystem();
+        bool turned = false;
+        for (int step = 0; step < 3000 && !expert.Completed; step++)
+        {
+            var pose = vehicle.Pose;
+            var scans = sensor.Scan(new SensorPose(pose.X, pose.Y, 14), world).ToArray();
+            var report = observer.Observe(pose.X, config.Size, [scans]);
+            var decision = expert.Process(new ExpertInput(report, [], pose, config, 36, roadWidth, lane.Height, 1, observer.CheckSpot));
+            vehicle.Apply(decision.Command, TimeSpan.FromMilliseconds(50));
+            var after = vehicle.Pose;
+            turned |= Math.Abs(after.HeadingDegrees) is (> 30 and < 60) or (> 120 and < 150);
+            if (Math.Abs(after.Speed) > config.MaxSpeed + 1e-8 ||
+                Math.Abs(Geometry.NormalizeDegrees(after.HeadingDegrees - pose.HeadingDegrees)) > 5 ||
+                Geometry.Corners(after.X, after.Y, length, width, after.HeadingDegrees)
+                    .Any(p => p.X < 0 || p.X > 36 || p.Y < 0 || p.Y > world.Height))
+                throw new Exception($"Нарушение ограничений {model} {heading}");
+        }
+        Check(turned && expert.Completed, $"Поперечный старт {heading}, модель {model}, лимит 5 км/ч");
+    }
+}
+
 sealed class TestTraffic : ITrafficPhysics
 {
     public TrafficRequest? Last { get; private set; }

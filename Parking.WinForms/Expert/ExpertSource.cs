@@ -41,12 +41,28 @@ internal sealed class ExpertSource : Preview
         kinematics = new VehicleKinematics(pose, Wheelbase(), scene.Start);
         if (trafficPhysics is Parking.Physics.TrafficPhysics movingTraffic)
         {
-            movingTraffic.EnteringSpace = () => (expert.Entering || expert.ActivePlan is { } plan && Math.Abs(plan.StartPose.X - pose.X) < 2) && expert.SelectedTarget is { } target
-                ? target.Bounds with { Y = target.Bounds.Y - (target.Row - 1) * target.Bounds.Height, Height = target.Bounds.Height * target.Row }
-                : null;
+            movingTraffic.EnteringSpace = ManoeuvreSpace;
             movingTraffic.DriverBounds = () => Geometry.Bounds(Geometry.Corners(pose.X, pose.Y,
                 scene.Start.Size.Length, scene.Start.Size.Width, pose.HeadingDegrees));
         }
+    }
+
+    // Координаты результата уже отражены обратно для движения на запад.
+    private Area? ManoeuvreSpace()
+    {
+        double half = scene.Start.Size.Length / 2;
+        if (outcome?.GoalCode == "старт")
+        {
+            double reach = scene.Start.TurningRadius + half;
+            return new Area(pose.X - reach, 0, reach * 2, scene.Road.Width);
+        }
+        if (outcome?.Trajectory is not { } path || outcome.Target is not { } target ||
+            (!expert.Entering && Math.Abs(path.StartPose.X - pose.X) >= 2)) return null;
+        var gap = target.Bounds;
+        double left = Math.Min(gap.X, path.StartPose.X - half);
+        double right = Math.Max(gap.X + gap.Width, path.StartPose.X + half);
+        double top = path.StartPose.Y - scene.Start.Size.Width / 2;
+        return new Area(left, top, right - left, gap.Y + gap.Height - top);
     }
 
     public override string Status => "Экспертная система";

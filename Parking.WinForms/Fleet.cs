@@ -3,7 +3,7 @@ namespace Parking.WinForms;
 internal static class Fleet
 {
     internal static readonly string[] Names = ["Мопед", "Мотоцикл", "Хэтчбек", "Седан", "Универсал", "Спорткар", "Кроссовер", "Внедорожник", "Минивэн", "Пикап", "Фургон", "Грузовик", "Микроавтобус"];
-    internal static readonly (double L, double W)[] Sizes = [(1.8, .7), (2.2, .8), (3.7, 1.7), (4.6, 1.8), (4.8, 1.8), (4.4, 1.9), (4.5, 1.85), (4.9, 2), (5, 2), (5.4, 2), (5.5, 2.1), (6.5, 2.3), (6.8, 2.3)];
+    internal static readonly (double L, double W)[] Sizes = Parking.Logic.World.Settings.VehicleSizes;
     internal static readonly int[] Colors = [0xf2eee6, 0xc54c41, 0x35465a, 0x93a4ad, 0xe89c31, 0x317875, 0x8597bc, 0x543e49];
     internal static Body FromMap(ParkedCar c)
     {

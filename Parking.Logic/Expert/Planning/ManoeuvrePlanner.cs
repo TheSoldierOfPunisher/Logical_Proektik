@@ -13,7 +13,7 @@ public sealed class ManoeuvrePlanner
 {
     private const double MaxSteerDegrees = 70.0;
     private const double RoadTolerance = 0.03;
-    private const double WorldTolerance = 0.12;
+    private const double WorldTolerance = .001;
 
     public double Wheelbase { get; }
     public double CruiseSpeed { get; }
@@ -26,12 +26,19 @@ public sealed class ManoeuvrePlanner
         SlowSpeed = Math.Min(maxSpeed * 0.5, Math.Clamp(maxSpeed * 0.08, 0.15, 0.55));
     }
 
+    private static double ParkingY(SpotTarget target, VehicleSize size)
+    {
+        var gap = target.Bounds;
+        double offset = Math.Min(target.Row == 2 ? .23 : .15, Math.Max(0, (gap.Height - size.Width) / 3));
+        double y = gap.Y + gap.Height / 2 - offset;
+        return size.Width >= 2 ? Math.Min(y, gap.Y + size.Width / 2 + .11) : y;
+    }
+
     public PlannedTrajectory Plan(VehiclePose pose, VehicleSettings settings, SpotTarget target,
         IReadOnlyList<ExpertObstacle>? obstacles = null, PlanBounds? bounds = null)
     {
         var gap = target.Bounds;
-        double targetY = gap.Y + gap.Height / 2 -
-            Math.Min(target.Row == 2 ? .23 : .15, Math.Max(0, (gap.Height - settings.Size.Width) / 3));
+        double targetY = ParkingY(target, settings.Size);
         double approachY = settings.Y;
         if (approachY <= 0.05 || approachY >= gap.Y - 0.25)
             approachY = Math.Max(0.2, gap.Y - 1.5);
@@ -42,6 +49,14 @@ public sealed class ManoeuvrePlanner
         double radius = Math.Max(0.8, settings.TurningRadius * (target.Row == 2 ? 1.4 : 1));
         if (dY > 0.05 && dY > 1.9 * radius) radius = dY / 1.9;
         radius = Math.Max(radius, minRadius);
+        if (settings.Size.Width >= 2)
+        {
+            // На выходе из дуги дальний угол не должен заходить за бордюр.
+            double clearance = gap.Y + gap.Height - targetY - settings.Size.Width / 2 - .055;
+            if (clearance > 0)
+                radius = Math.Max(radius, (Math.Pow(settings.Size.Length / 2, 2) - clearance * clearance)
+                    / (2 * clearance) - settings.Size.Width / 2);
+        }
         if (dY > 0.05 && dY > 1.9 * radius) radius = dY / 1.9;
 
         double centerX = gap.X + gap.Width / 2;
@@ -118,7 +133,7 @@ public sealed class ManoeuvrePlanner
         if (clean == null && target.Row == 1 && dY > 0.05 && gap.Height >= settings.Size.Width + 0.065)
         {
             double run = Math.Min(radius * 0.20, gap.Width - settings.Size.Length - settings.Size.EndMargin - 0.20);
-            if (run > 0.1 && run + 0.18 >= settings.Size.EndMargin)
+            for (; run > 0.1 && run + 0.18 >= settings.Size.EndMargin; run -= .05)
             {
                 double finish = gap.X + half + 0.18 + run;
                 var compact = Build(pose, settings, target, finish, approachY, radius, bounds, run);
@@ -136,7 +151,7 @@ public sealed class ManoeuvrePlanner
             double to = maxX - (target.Row == 2 ? .14 : Math.Max(.35, settings.Size.EndMargin + .25));
             for (double finish = to; finish >= from; finish -= .15)
             {
-                var drive = Build(pose, settings, target, finish, approachY, settings.TurningRadius, bounds, driveIn: true);
+                var drive = Build(pose, settings, target, finish, approachY, settings.Size.Width >= 2 ? radius : settings.TurningRadius, bounds, driveIn: true);
                 if (HardViolationCount(drive, settings.Size, bounds) == 0 &&
                     CollisionCount(drive, settings.Size, obstacleList) == 0) return drive;
             }
@@ -181,7 +196,10 @@ public sealed class ManoeuvrePlanner
         foreach (var point in plan.Points)
         {
             if (point.Distance < from) continue;
-            var corners = Geometry.Corners(point.X, point.Y, size.Length, size.Width, point.HeadingDegrees);
+            // Запас на отклонение углов широкого кузова между отсчётами дуги.
+            double padding = size.Width >= 2 ? .05 : 0;
+            var corners = Geometry.Corners(point.X, point.Y, size.Length + 2 * padding,
+                size.Width + 2 * padding, point.HeadingDegrees);
             for (int i = 0; i < rects.Length; i++)
             {
                 if (!Geometry.PolygonsIntersect(corners, rects[i])) continue;
@@ -196,8 +214,7 @@ public sealed class ManoeuvrePlanner
         double targetX, double approachY, double radius, PlanBounds? bounds, double forwardRun = 0, bool driveIn = false)
     {
         var gap = target.Bounds;
-        double targetY = gap.Y + gap.Height / 2 -
-            Math.Min(target.Row == 2 ? .23 : .15, Math.Max(0, (gap.Height - settings.Size.Width) / 3));
+        double targetY = ParkingY(target, settings.Size);
         if (driveIn && target.Row == 2) targetY = gap.Y + settings.Size.Width / 2 + .08;
         if (forwardRun > 0)
             targetY = gap.Y + settings.Size.Width / 2 + 0.065;

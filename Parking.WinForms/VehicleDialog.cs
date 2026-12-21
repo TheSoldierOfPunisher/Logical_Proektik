@@ -15,7 +15,7 @@ sealed class VehicleDialog : Form
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
-        ClientSize = new Size(490, 578);
+        ClientSize = new Size(490, 541);
         int y = 10;
         void Add(string text, Control input)
         {
@@ -65,11 +65,9 @@ sealed class VehicleDialog : Form
         heading.SelectedIndex = (int)initial.Direction;
         Add("Ориентация", heading);
         var range = Field("Дальность сенсора, м", initial.SensorRange, 1, 50);
-        var sensors = Theme.Select(["Ожидается модуль датчиков"], 0);
-        sensors.Enabled = false;
-        Add("Количество и параметры датчиков", sensors);
         var radius = Field("Радиус поворота, м", initial.TurningRadius, .1m, 100);
-        var speed = Field("Макс. скорость, м/с", initial.MaxSpeed, .1m, 100);
+        var speed = Field("Макс. скорость, км/ч", initial.MaxSpeed * 3.6, .36m, 360);
+        speed.Increment = 1;
         Controls.Add(new Label
         {
             Left = 18,
@@ -79,7 +77,7 @@ sealed class VehicleDialog : Form
             Height = 48,
             Text = "Начало координат — в левом верхнем углу. X растёт вправо, Y — вниз.\n" +
             (road.Vertical ? $"Дорога {roadWidth} × {road.Length} м." : $"Дорога {road.Length} × {roadWidth} м.") +
-            " Радиус и скорость использует модуль физики."
+            " При нехватке места центр и ширина полосы подстроятся под кузов."
         });
         var apply = new Button { Text = "Применить" };
         var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel };
@@ -91,11 +89,10 @@ sealed class VehicleDialog : Form
         {
             var settings = new VehicleSettings(new((double)length.Value, (double)width.Value, (double)margin.Value),
                 (double)x.Value, (double)z.Value, (Heading)heading.SelectedIndex,
-                (double)range.Value, (double)radius.Value, (double)speed.Value);
-            var b = settings.LocalBounds(road);
-            if (b.X < -1e-8 || b.Y < -1e-8 || b.X + b.Width > road.Length + 1e-8 || b.Y + b.Height > roadWidth + 1e-8)
+                (double)range.Value, (double)radius.Value, (double)(speed.Value / 3.6m));
+            if (settings.Size.Width > 4.8)
             {
-                MessageBox.Show(this, "Машина выходит за пределы дороги. Проверьте центр и ориентацию.");
+                MessageBox.Show(this, "Максимальная ширина парковочного ряда 5 м. Нужен запас 20 см.");
                 return;
             }
             Result = settings;

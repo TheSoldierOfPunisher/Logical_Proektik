@@ -51,8 +51,11 @@ public sealed class TrafficPhysics : ITrafficPhysics
         foreach (double radiusScale in new[] { 1.2, 1.5, 1.9 })
         {
             double radius = Math.Max(Math.Max(4.0, car.Width * radiusScale), Math.Abs(parked.Y - approachY) / 1.8);
+            // Если вперёд выехать нельзя, сдаём назад только на две дуги,
+            // а по дороге уезжаем уже передним ходом.
             var path = new PathGeometry(parked, approachY, radius, direction, mapLength,
-                request.Arriving, request.Arriving ? direction < 0 : facingWest);
+                request.Arriving, request.Arriving ? direction < 0 : facingWest,
+                !request.Arriving && direction != preferred);
             bool clear = true;
             int samples = (int)Math.Ceiling(path.Length / .04);
             for (int i = 0; i <= samples; i++)
@@ -84,12 +87,13 @@ public sealed class TrafficPhysics : ITrafficPhysics
         private readonly TrafficPose parked;
         private readonly double radius, arc, turn;
         private readonly int direction;
-        private readonly bool arriving, west;
+        private readonly bool arriving, west, backOut;
         public double Length { get; }
 
         public PathGeometry(TrafficPose target, double roadY, double radius, int direction,
-            double mapLength, bool arriving, bool west)
+            double mapLength, bool arriving, bool west, bool backOut)
         {
+            this.backOut = backOut;
             this.radius = radius;
             this.direction = direction;
             this.arriving = arriving;
@@ -101,7 +105,7 @@ public sealed class TrafficPhysics : ITrafficPhysics
             double alpha = Math.Acos(1 - Math.Abs(dy) / (2 * radius));
             arc = radius * alpha;
             double start = target.X - direction * 2 * radius * Math.Sin(alpha);
-            double straight = direction > 0 ? start + target.Length / 2 : mapLength + target.Length / 2 - start;
+            double straight = direction > 0 != backOut ? start + target.Length / 2 : mapLength + target.Length / 2 - start;
             Length = 2 * arc + Math.Max(0, straight) + .001;
         }
 
@@ -112,7 +116,11 @@ public sealed class TrafficPhysics : ITrafficPhysics
             double limit = !arriving && progress >= 2 * arc ? max :
                 Math.Sqrt(1.5 * radius + 2 * 3 * untilTurn);
             if (arriving) limit = Math.Min(limit, Math.Sqrt(2 * 3 * Math.Max(0, Length - progress)));
-            return Math.Min(parked.Reverse ? Math.Min(max, 1.8) : max, limit);
+            bool reversing = parked.Reverse && !(backOut && progress >= 2 * arc);
+            // Перед сменой передачи почти полностью останавливаемся.
+            if (backOut && progress < 2 * arc)
+                limit = Math.Min(limit, Math.Max(.2, Math.Sqrt(6 * (2 * arc - progress))));
+            return Math.Min(reversing ? Math.Min(max, 1.8) : max, limit);
         }
 
         public TrafficPose At(double progress)
@@ -131,10 +139,11 @@ public sealed class TrafficPhysics : ITrafficPhysics
             if (s >= 2 * arc)
             {
                 curvature = 0;
-                x -= direction * (s - 2 * arc);
+                x += (backOut ? direction : -direction) * (s - 2 * arc);
                 angle = parked.HeadingDegrees;
             }
             return parked with { X = x, Y = y, HeadingDegrees = angle,
+                Reverse = parked.Reverse && !(backOut && s > 2 * arc),
                 Wheels = Math.Atan(parked.Length * .6 * curvature) * 180 / Math.PI };
         }
     }

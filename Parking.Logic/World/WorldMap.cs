@@ -5,7 +5,19 @@ using System.Text.Json;
 namespace Parking.Logic.World;
 
 public record Settings(double InitialOccupancy = .7, double Arrival = .1,
-    double Departure = .05, int IntervalSeconds = 5, bool Dynamic = true, bool CheckAccess = true);
+    double Departure = .05, int IntervalSeconds = 5, bool Dynamic = true, bool CheckAccess = true,
+    int? VehicleModel = null)
+{
+    public static readonly (double L, double W)[] VehicleSizes = [(1.8, .7), (2.2, .8), (3.7, 1.7), (4.6, 1.8), (4.8, 1.8), (4.4, 1.9), (4.5, 1.85), (4.9, 2), (5, 2), (5.4, 2), (5.5, 2.1), (6.5, 2.3), (6.8, 2.3)];
+
+    internal VehicleSize? FilterSize()
+    {
+        if (VehicleModel is not int model) return null;
+        if ((uint)model >= VehicleSizes.Length) throw new ArgumentOutOfRangeException(nameof(VehicleModel));
+        var (length, width) = VehicleSizes[model];
+        return new VehicleSize(length, width, .3);
+    }
+}
 
 public sealed class WorldMap
 {
@@ -23,6 +35,7 @@ public sealed class WorldMap
         if (settings.IntervalSeconds <= 0)
             throw new ArgumentOutOfRangeException(nameof(settings));
 
+        settings.FilterSize();
         Validate(source);
         map = source with { Obstacles = [.. source.Obstacles], Cars = [.. source.Cars] };
         this.settings = settings;
@@ -69,11 +82,12 @@ public sealed class WorldMap
     public static WorldMap Generate(double length, Settings settings, int seed, double offset = 6, double laneWidth = 2.5)
     {
         var world = new WorldMap(new Map(length, offset + laneWidth, new Area(0, offset, length, laneWidth), [], []), settings, seed);
+        double minimum = (settings.FilterSize()?.Length ?? 3.8) + .6;
         // Плотность определяет число попыток, координаты не привязаны к сетке.
         for (int i = 0; i < Math.Floor(length / 6); i++)
         {
             if (world.random.NextDouble() >= settings.InitialOccupancy) continue;
-            var gaps = GapDetector.Find(world.map).Where(g => g.Width >= 4.4).ToArray();
+            var gaps = GapDetector.Find(world.map).Where(g => g.Width >= minimum - 1e-9).ToArray();
             if (gaps.Length == 0) break;
             if (world.Propose(gaps[world.random.Next(gaps.Length)]) is { } car)
                 world.Commit(car, true);
@@ -81,13 +95,18 @@ public sealed class WorldMap
         return world;
     }
 
-    private ParkedCar? Propose(Area gap, bool incoming = false)
+    private ParkedCar? Propose(Area gap, Settings? incoming = null)
     {
         const double margin = .3;
         // Начальную расстановку по seed сохраняем. Для въезда выбираем
         // транспорт с собственными габаритами, без растяжения под остаток места.
         double length, width;
-        if (incoming)
+        if ((incoming ?? settings).FilterSize() is { } size)
+        {
+            (length, width) = (size.Length, size.Width);
+            if (!GapDetector.Fits(gap, length, width, margin)) return null;
+        }
+        else if (incoming != null)
         {
             (length, width) = random.Next(12) switch
             {
@@ -125,7 +144,7 @@ public sealed class WorldMap
             if (random.NextDouble() < rates.Departure)
                 requests.Add(new(row, car, false));
         foreach (var gap in GapDetector.Find(map))
-            if (random.NextDouble() < rates.Arrival && Propose(gap, incoming: true) is { } car)
+            if (random.NextDouble() < rates.Arrival && Propose(gap, rates) is { } car)
                 requests.Add(new(row, car, true));
         return requests;
     }

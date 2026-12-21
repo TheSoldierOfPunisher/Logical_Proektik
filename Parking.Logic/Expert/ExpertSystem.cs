@@ -60,6 +60,9 @@ public sealed class ExpertSystem
     // Сброс исполнительной части (например, при ручном перемещении автомобиля ползунком).
     public void ResetExecution()
     {
+        startTurn = null;
+        alignedY = null;
+        mirrored = null;
         previousTarget = null;
         previousTargetId = null;
         plan = null;
@@ -100,7 +103,41 @@ public sealed class ExpertSystem
         public bool FitsBySize;
     }
 
+    private bool? mirrored;
+    private StartTurn? startTurn;
+    private double? alignedY;
+
+    // Планировщик рассчитан на курс вдоль +X. Для машины, смотрящей на запад,
+    // отражаем обстановку по X и возвращаем результат в исходные координаты.
     public ExpertOutcome Process(ExpertInput input)
+    {
+        if (mirrored == null && input.Settings.Direction is Heading.North or Heading.South &&
+            Math.Abs(Math.Abs(input.Pose.HeadingDegrees) - 90) < .01)
+        {
+            startTurn = new StartTurn(input);
+            mirrored = startTurn.West;
+        }
+        if (startTurn != null)
+        {
+            if (startTurn.Next(input) is { } move)
+            {
+                const string reason = "Автомобиль стоит поперёк улицы. Выравниваем курс перед поиском места.";
+                return new(input.Pose, "старт", "Выезд вдоль улицы", "поворот", "Разворот вдоль улицы",
+                    "поворот", null, null, null, reason, [], [], [], [], reason, [], move.Text,
+                    move, null, 0, [], "", "", "", "", false, null, null);
+            }
+            alignedY = input.Pose.Y;
+            startTurn = null;
+        }
+        if (alignedY is double y)
+            input = input with { Settings = input.Settings with { Y = y, Direction = mirrored == true ? Heading.West : Heading.East } };
+        mirrored ??= Math.Cos(Geometry.Rad(input.Pose.HeadingDegrees)) < -0.5;
+        return mirrored.Value
+            ? Mirror.Back(ProcessForward(Mirror.Input(input)), input)
+            : ProcessForward(input);
+    }
+
+    private ExpertOutcome ProcessForward(ExpertInput input)
     {
         if (parkedOutcome != null) return parkedOutcome with { Pose = input.Pose, Event = null };
         // Планировщик зависит от габаритов и максимальной скорости автомобиля.
@@ -199,6 +236,14 @@ public sealed class ExpertSystem
                 else if (old.Row == 1 && check is { Occupancy: SpotOccupancy.Unknown, BlockedLength: 0, ObservedLength: > 0 } &&
                     input.Report.Rows[0].LastObservedFree.Any(area => ContainsGap(area, old.Bounds)))
                     data.Free = 1;
+                // Цель на подъезде может частично выйти из обзора. Пока в ней не видно
+                // помех, помним прежнее решение, иначе выбор мечется между местами.
+                else if (check is { Occupancy: SpotOccupancy.Unknown, BlockedLength: 0 } &&
+                         plan is { Feasible: true, CollisionFree: true } && planTargetId == oldId)
+                {
+                    data.Free = 1;
+                    if (check.Access.Status == AccessStatus.Unknown) data.Access = 1;
+                }
                 else if (check.Occupancy == SpotOccupancy.Unknown)
                     given.Add(new(Predicates.NoView, [oldId], 1, "Цель вышла из зоны обзора датчиков"));
             }
@@ -560,6 +605,10 @@ public sealed class ExpertSystem
             if (Math.Abs(target - input.Pose.SteeringDegrees) > 2.0)
                 command = new ControlCommand(GearMode.Park, 0, target, 1, $"Поворот колёс до {target:F1}° на тормозе");
         }
+
+        double maxSpeed = input.Settings.MaxSpeed * (command.Gear == GearMode.Reverse ? .5 : 1);
+        if (command.Speed > maxSpeed)
+            command = MakeMoveCommand(command.Gear, maxSpeed, command.SteeringDegrees, command.Brake);
 
         // Завершение парковки.
         if (goalCode == "завершено" && !completed)

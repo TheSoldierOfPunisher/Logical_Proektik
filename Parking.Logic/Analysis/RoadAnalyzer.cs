@@ -52,7 +52,7 @@ public sealed class RoadAnalyzer
         var lane = lanes[target.Row - 1];
         var gap = target.Bounds;
         if (!(gap.Y == lane.Y && gap.Height == lane.Height && gap.Width > 1e-8 &&
-              gap.X >= lane.X && gap.X + gap.Width <= lane.X + lane.Width + 1e-8))
+              gap.X >= lane.X - 1e-8 && gap.X + gap.Width <= lane.X + lane.Width + 1e-8))
             throw new ArgumentException("Цель за пределами ряда.", nameof(target));
 
         var row = previous[target.Row - 1];

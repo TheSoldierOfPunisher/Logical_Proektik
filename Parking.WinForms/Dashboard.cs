@@ -47,8 +47,11 @@ internal sealed class Dashboard : Control
         g.DrawArc(arc, 23, 65, 108, 108, 145, 250);
         if (f.Speed is double speed)
         {
+            // GDI+ бросает ExternalException на дуге почти нулевой длины,
+            // например при скорости 0,00001 м/с в конце торможения.
+            float sweep = (float)Math.Min(250, 250 * Math.Abs(speed) / scene.Start.MaxSpeed);
             arc.Color = Theme.Blue;
-            g.DrawArc(arc, 23, 65, 108, 108, 145, (float)Math.Min(250, 250 * Math.Abs(speed) / scene.Start.MaxSpeed));
+            if (sweep >= 0.5f) g.DrawArc(arc, 23, 65, 108, 108, 145, sweep);
         }
         using var tick = new Pen(Theme.Muted, 1.3f);
         for (int i = 0; i <= 10; i++)
