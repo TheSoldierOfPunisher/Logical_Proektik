@@ -26,10 +26,12 @@ internal sealed class StartTurn
         double low = Math.Sqrt(size.Length * size.Length + size.Width * size.Width) / 2 + .06;
         double high = input.RoadWidth - low;
         if (high <= low + .1) throw new ArgumentException("Для разворота нужна более широкая дорога.");
-        double y = input.Pose.Y;
+        double y = West ? input.RoadWidth - input.Pose.Y : input.Pose.Y;
+        if (West) nose = -nose;
         // На последней дуге внешний угол описывает окружность большего радиуса.
         double outer = Math.Sqrt(Math.Pow(radius + size.Width / 2, 2) + Math.Pow(size.Length / 2, 2));
-        double end = Math.Min(y + radius, input.RoadWidth - Math.Max(size.Width / 2 + .65, outer - radius + .12));
+        double end = Math.Clamp(TravelLanes.Center(input.RoadWidth, west: false),
+            y - radius, Math.Min(y + radius, input.RoadWidth - (outer - radius + .12)));
         // За четверть окружности сумма модулей поперечных перемещений равна R.
         double up = (radius + y - end) / 2, down = radius - up;
         double travelled = 0;

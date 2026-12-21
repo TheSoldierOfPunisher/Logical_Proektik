@@ -63,6 +63,7 @@ public sealed class ExpertSystem
         startTurn = null;
         alignedY = null;
         mirrored = null;
+        correctionGear = null;
         previousTarget = null;
         previousTargetId = null;
         plan = null;
@@ -104,6 +105,7 @@ public sealed class ExpertSystem
     }
 
     private bool? mirrored;
+    private GearMode? correctionGear;
     private StartTurn? startTurn;
     private double? alignedY;
 
@@ -395,6 +397,7 @@ public sealed class ExpertSystem
         string? obstacleNote = null;
         bool obstacleOnPath = false;
         ControlCommand? finalCorrection = null;
+        if (chosen == null || chosen.Id != planTargetId) correctionGear = null;
         if (chosen != null)
         {
             string signature = SpotSignature(chosen.Target);
@@ -444,6 +447,7 @@ public sealed class ExpertSystem
             bool aligned = Math.Abs(Geometry.NormalizeDegrees(input.Pose.HeadingDegrees)) <= 1.0;
             if (nearFinish && (!inPlace || !aligned))
                 finalCorrection = TryParkingCorrection(input, gap, rearClearance, frontClearance, activePlanner.Wheelbase);
+            else correctionGear = null;
             if (firstArcLatched && plan.Segments.LastOrDefault() is { Code: "коррекция_в_месте" } forward &&
                 Geometry.NormalizeDegrees(input.Pose.HeadingDegrees) < -1 && (input.Pose.X <= forward.Points[0].X + 0.02 || input.Pose.Speed > 0))
             {
@@ -1036,23 +1040,44 @@ public sealed class ExpertSystem
         Math.Abs(Geometry.NormalizeDegrees(pose.HeadingDegrees)) <= 12 &&
         Geometry.RectContains(gap, Geometry.Corners(pose.X, pose.Y, size.Length, size.Width, pose.HeadingDegrees), 0.035);
 
-    private static ControlCommand? TryParkingCorrection(ExpertInput input, Area gap,
+    private ControlCommand? TryParkingCorrection(ExpertInput input, Area gap,
         double rearClearance, double frontClearance, double wheelbase)
     {
         double margin = input.Settings.Size.EndMargin;
         double heading = Geometry.NormalizeDegrees(input.Pose.HeadingDegrees);
-        // Если задняя машина близко, выравниваемся передним ходом, и наоборот.
-        bool forwardFirst = rearClearance < margin - 0.025 ? true :
-            frontClearance < margin - 0.025 ? false :
-            Math.Abs(input.Pose.Speed) > 0.03 ? input.Pose.Speed > 0 :
-            frontClearance >= rearClearance;
-        double maxSteer = Math.Min(70, Geometry.Deg(Math.Atan(wheelbase / input.Settings.TurningRadius)));
+        // Сколько пути нужно для выравнивания при полном вывороте.
+        // Учитываем ещё и выбег при торможении, чтобы не перескочить нужный зазор.
+        double maxSteer = Parking.Physics.VehiclePhysics.SteeringLimit(wheelbase, input.Settings.TurningRadius);
+        double turn = Geometry.Rad(Math.Max(0, Math.Abs(heading) - .65));
+        double minTravel = turn * wheelbase / Math.Tan(Geometry.Rad(maxSteer));
+        double braking = input.Pose.Speed * input.Pose.Speed / 8;
+        double required = minTravel + braking + .025;
+        bool forwardFirst = correctionGear.HasValue ? correctionGear == GearMode.Drive :
+            Math.Abs(input.Pose.Speed) > .01 ? input.Pose.Speed > 0 : frontClearance >= rearClearance;
+        double space = forwardFirst ? frontClearance : rearClearance;
+        double opposite = forwardFirst ? rearClearance : frontClearance;
+        // Конечный запас нужен после выравнивания. В тесном месте проходим
+        // дугу до безопасного предела и только затем центрируем кузов.
+        double turningMargin = Math.Min(.15, margin);
+        bool aligned = Math.Abs(heading) <= 1;
+        if (aligned)
+            forwardFirst = rearClearance < margin - .025;
+        else if (opposite > space + .05 &&
+                 (correctionGear == null ? space - margin < required : space <= turningMargin + braking + .025))
+            forwardFirst = !forwardFirst;
+
         foreach (bool forward in new[] { forwardFirst, !forwardFirst })
         {
             double direction = forward ? 1 : -1;
-            double steer = Math.Clamp(-heading * 4 * direction, -maxSteer, maxSteer);
+            double room = (forward ? frontClearance : rearClearance) - (aligned ? margin : turningMargin);
+            double deficit = margin - (forward ? rearClearance : frontClearance);
+            // Угол подбираем по оставшемуся пути, сохраняя передачу до конца дуги.
+            double distance = Math.Max(.04, Math.Min(room - .015, Math.Max(deficit, minTravel)));
+            double steer = -Math.Sign(heading) * direction *
+                Math.Min(maxSteer, Geometry.Deg(Math.Atan(wheelbase * turn / distance)));
+            double speed = Math.Min(.24, Math.Max(.065, Math.Max(deficit, minTravel) * 1.8));
             var command = MakeMoveCommand(forward ? GearMode.Drive : GearMode.Reverse,
-                Math.Min(0.24, input.Settings.MaxSpeed * 0.5), steer, 0);
+                Math.Min(speed, input.Settings.MaxSpeed * .5), steer, 0);
             var probe = new VehicleKinematics(input.Pose, wheelbase, input.Settings);
             var size = input.Settings.Size;
             bool safe = true;
@@ -1069,7 +1094,11 @@ public sealed class ExpertSystem
                     break;
                 }
             }
-            if (safe) return command;
+            if (!safe) continue;
+            correctionGear = command.Gear;
+            if (input.Pose.Speed * direction < -.001)
+                return ControlCommand.Park("Остановка перед сменой передачи");
+            return command;
         }
         return null;
     }

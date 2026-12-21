@@ -617,6 +617,7 @@ internal sealed class MainForm : Form
     {
         try
         {
+            if (s.Objects == null) s = s.InTravelLane();
             var next = factory(s);
             var f = next.Sample(TimeSpan.Zero);
             if (!ReferenceEquals(s, current)) edited = false;
@@ -695,7 +696,7 @@ internal sealed class MainForm : Form
         var updated = (current with
         {
             Vertical = canvas.Vertical, Road = next, Objects = null, Script = ScenarioEvent.None
-        }).FitVehicle();
+        }).FitVehicle().InTravelLane(recenter: next.Width != current.Road.Width);
         LoadScene(updated, DemoScenarios.CustomIndex);
         if (current == updated)
         {
@@ -717,7 +718,7 @@ internal sealed class MainForm : Form
             Tint = dialog.PaintColor.ToArgb(),
             Start = canvas.Vertical ? dialog.Result.Rotate(layout) : dialog.Result
         };
-        next = (next with { Vertical = canvas.Vertical }).FitVehicle();
+        next = (next with { Vertical = canvas.Vertical }).FitVehicle().InTravelLane(recenter: next.Start.Direction != current.Start.Direction);
         if (next == current) return;
         if (next.Road != current.Road)
         {

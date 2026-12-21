@@ -7,10 +7,10 @@ sealed class EnvironmentDialog : Form
 {
     public RoadOptions Result { get; private set; }
 
-    public EnvironmentDialog(RoadOptions initial)
+    public EnvironmentDialog(RoadOptions initial, bool editing = false)
     {
         Result = initial;
-        Text = "Окружение";
+        Text = "Параметры улицы";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = MinimizeBox = false;
@@ -80,7 +80,9 @@ sealed class EnvironmentDialog : Form
             Top = y + 72,
             Width = 452,
             Height = 76,
-            Text = "При смене размеров, числа рядов, категории, заполненности или кода генерации карта и время сбросятся.\n\nЗаполненность задаёт вероятность появления машины на каждом участке дороги длиной 6 м."
+            Text = editing
+                ? "Изменение размеров сохранит расстановку в пределах карты. Чтобы заново заполнить ряды по выбранным параметрам и коду генерации, нажмите «Сгенерировать» в редакторе."
+                : "При смене размеров, числа рядов, категории, заполненности или кода генерации карта и время сбросятся.\n\nЗаполненность задаёт вероятность появления машины на каждом участке дороги длиной 6 м."
         };
         var apply = new Button { Text = "Применить" };
         var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel };

@@ -14,7 +14,7 @@ public sealed class OncomingTraffic(double length, double roadWidth, int seed)
 
     public void TryEnter(double probability, Area? driver, VehicleSize? filter = null)
     {
-        if (vehicle != null || roadWidth < 6 || length < 12 || probability <= 0 ||
+        if (vehicle != null || !TravelLanes.TwoWay(roadWidth) || length < 12 || probability <= 0 ||
             random.NextDouble() > 1 - Math.Pow(1 - probability, 5)) return;
         var size = filter ?? random.Next(4) switch
         {
@@ -22,7 +22,7 @@ public sealed class OncomingTraffic(double length, double roadWidth, int seed)
             1 => new VehicleSize(3.7, 1.7, .3),
             _ => new VehicleSize(4.6, 1.8, .3)
         };
-        double y = roadWidth / 4;
+        double y = TravelLanes.Center(roadWidth, west: true);
         if (driver is Area b && b.Y < y + size.Width / 2 + .3) return;
         cruise = 3.5 + 2 * random.NextDouble();
         double x = length + size.Length / 2 + .01;

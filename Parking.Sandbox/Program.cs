@@ -644,6 +644,33 @@ var examples = Scenario.Examples();
 }
 
 {
+    // Небольшой остаточный угол у переднего края места не должен приводить
+    // к чередованию коротких движений после каждого обновления датчиков.
+    var config = new VehicleSettings(new(4.5, 1.8, .5), 18, 4.5, Heading.East, 24, 5, 10);
+    var gap = new Area(13.5, 6, 5.85, 4.9);
+    var slot = new ParkingCandidate(gap, 1, 0, 80);
+    var observed = new RoadReport([new([gap], [slot], [], [gap])],
+        [new(1, slot, new(AccessStatus.Open, gap.Width), false)]);
+    foreach (double angle in new[] { 1.5, -1.5, 3.0, -3.0 })
+    {
+        var car = new VehicleKinematics(new VehiclePose(16.7, 8.31, angle), 2.7, config);
+        var expert = new ExpertSystem();
+        int direction = 0, reversals = 0;
+        for (int step = 0; step < 300 && !expert.Completed; step++)
+        {
+            var decision = expert.Process(new ExpertInput(observed, [], car.Pose, config, 36, 6, 4.9, 1));
+            car.Apply(decision.Command, TimeSpan.FromMilliseconds(50));
+            int next = Math.Sign(car.Pose.Speed);
+            if (next == 0) continue;
+            if (direction != 0 && next != direction) reversals++;
+            direction = next;
+        }
+        Check(expert.Completed && direction == -1 && reversals == 0 && Math.Abs(car.Pose.HeadingDegrees) <= 1,
+            $"Доводка с угла {angle}° за один проход без смены направления");
+    }
+}
+
+{
     // Почти припаркованный автомобиль стоит вплотную к заднему соседу.
     // Свободное место впереди должно использоваться для выравнивания.
     var sc = examples["Один промежуток"];
@@ -919,7 +946,30 @@ foreach (var (range, west, name) in new[]
     Check(done, name);
 }
 
+CheckTravelLanes();
 CheckVehicleSettings();
+
+static void CheckTravelLanes()
+{
+    foreach (double width in new[] { 3, 5.9, 6, 9.9, 10, 16 })
+    {
+        var world = new Map(80, width + 5, new Area(0, width, 80, 5), [], []);
+        foreach (var (length, breadth) in Settings.VehicleSizes)
+        foreach (bool west in new[] { false, true })
+        {
+            double x = west ? 55 : 25;
+            var target = new ParkedCar("test", new Area(x - length / 2, width + (5 - breadth) / 2, length, breadth));
+            var traffic = new TrafficPhysics();
+            if (!traffic.TryStart(new(1, target, true), [world])) throw new Exception($"Нет въезда при ширине {width}");
+            var pose = traffic.Step(TimeSpan.FromSeconds(.1)).Pose ?? throw new Exception("Нет позы");
+            double expected = width < 6 ? width / 2 : width * (west ? .25 : .75);
+            if (Math.Abs(pose.Y - expected) > .001 || pose.HeadingDegrees != (west ? 180 : 0))
+                throw new Exception($"Неверная полоса при ширине {width}, длине {length}, курс {pose.HeadingDegrees}");
+        }
+        Check(true, $"Полосы движения при ширине {width} м, оба направления и все категории");
+    }
+}
+
 
 static void CheckVehicleSettings()
 {

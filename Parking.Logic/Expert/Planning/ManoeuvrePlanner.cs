@@ -59,6 +59,12 @@ public sealed class ManoeuvrePlanner
         }
         if (dY > 0.05 && dY > 1.9 * radius) radius = dY / 1.9;
 
+        // При подъезде с дальней полосы внешний угол на первой дуге
+        // должен оставаться в пределах дороги даже у длинного автомобиля.
+        double outerRoom = approachY - settings.Size.Width / 2 - .025;
+        if (outerRoom > 0 && bounds != null && approachY < bounds.RoadWidth / 2)
+            radius = Math.Max(radius, (Math.Pow(settings.Size.Length / 2, 2) - outerRoom * outerRoom)
+                / (2 * outerRoom) - settings.Size.Width / 2);
         double centerX = gap.X + gap.Width / 2;
         double half = settings.Size.Length / 2;
         double arcShift = dY > 0.05
@@ -151,7 +157,7 @@ public sealed class ManoeuvrePlanner
             double to = maxX - (target.Row == 2 ? .14 : Math.Max(.35, settings.Size.EndMargin + .25));
             for (double finish = to; finish >= from; finish -= .15)
             {
-                var drive = Build(pose, settings, target, finish, approachY, settings.Size.Width >= 2 ? radius : settings.TurningRadius, bounds, driveIn: true);
+                var drive = Build(pose, settings, target, finish, approachY, settings.Size.Width >= 2 || approachY < bounds.RoadWidth / 2 ? radius : settings.TurningRadius, bounds, driveIn: true);
                 if (HardViolationCount(drive, settings.Size, bounds) == 0 &&
                     CollisionCount(drive, settings.Size, obstacleList) == 0) return drive;
             }
@@ -193,11 +199,11 @@ public sealed class ManoeuvrePlanner
         if (obstacles.Count == 0) return 0;
         var rects = obstacles.Select(o => Geometry.RectCorners(o.Bounds)).ToArray();
         int hits = 0;
+        double padding = size.Width >= 2 || Math.Abs(plan.FinishPose.Y - plan.StartPose.Y) > 8 ? .05 : 0;
         foreach (var point in plan.Points)
         {
             if (point.Distance < from) continue;
             // Запас на отклонение углов широкого кузова между отсчётами дуги.
-            double padding = size.Width >= 2 ? .05 : 0;
             var corners = Geometry.Corners(point.X, point.Y, size.Length + 2 * padding,
                 size.Width + 2 * padding, point.HeadingDegrees);
             for (int i = 0; i < rects.Length; i++)

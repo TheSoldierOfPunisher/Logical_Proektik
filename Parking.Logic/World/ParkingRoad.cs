@@ -14,6 +14,7 @@ public sealed class ParkingRoad
     private TrafficRequest? active;
     private TrafficFrame? moving;
     private readonly OncomingTraffic? oncoming;
+    private readonly double dividerY;
     public int MovingCount => (active != null ? 1 : 0) + (oncoming?.Current != null ? 1 : 0);
     public string Status { get; private set; } = "Ожидание заявки";
     public bool LastMoveCancelled { get; private set; }
@@ -26,7 +27,8 @@ public sealed class ParkingRoad
         if (!double.IsFinite(roadWidth) || roadWidth <= 0 || !double.IsFinite(laneWidth) || laneWidth < 1.8)
             throw new ArgumentOutOfRangeException(nameof(roadWidth));
         ConfigureTraffic(settings);
-        if (physics is TrafficPhysics && roadWidth >= 6)
+        dividerY = roadWidth / 2;
+        if (physics is TrafficPhysics && TravelLanes.TwoWay(roadWidth))
             oncoming = new OncomingTraffic(length, roadWidth, seed);
         rows = Enumerable.Range(0, count)
             .Select(i => WorldMap.Generate(length, settings, unchecked(seed + i * 7919), roadWidth + laneWidth*i, laneWidth)).ToArray();
@@ -76,6 +78,7 @@ public sealed class ParkingRoad
         }
         else if (!row.Cars.Contains(car)) return false;
         if (options.CheckAccess && request.Row == 2 && !DirectAccess(maps[0], car.Bounds)) return false;
+        if (physics is TrafficPhysics traffic) traffic.FarLaneBusy = oncoming?.Current != null;
         if (!physics.TryStart(request, maps)) return false;
         active = request;
         Status = request.Arriving ? "Заданный въезд · в движении" : "Заданный выезд · в движении";
@@ -103,7 +106,11 @@ public sealed class ParkingRoad
             remainder = TimeSpan.Zero;
             if (!options.Dynamic) continue;
             if (active == null) RequestMove();
-            oncoming?.TryEnter(options.Arrival, driver, options.FilterSize());
+            // Не запускаем поток навстречу поперечному старту или через уже
+            // занятый коридор манёвра на дальней полосе.
+            if (oncoming != null && physics is TrafficPhysics { UsesFarLane: false } carPhysics &&
+                !(carPhysics.EnteringSpace?.Invoke() is Area corridor && corridor.Y < dividerY))
+                oncoming.TryEnter(options.Arrival, driver, options.FilterSize());
         }
     }
 
@@ -129,6 +136,7 @@ public sealed class ParkingRoad
                 Status = label;
                 continue;
             }
+            if (physics is TrafficPhysics traffic) traffic.FarLaneBusy = oncoming?.Current != null;
             if (!physics.TryStart(request, rows.Select(r => r.Snapshot()).ToArray()))
             {
                 Status = $"{label} · манёвр отклонён";

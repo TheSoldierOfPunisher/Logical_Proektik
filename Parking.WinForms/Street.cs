@@ -57,7 +57,8 @@ internal sealed class Street : IDisposable
         using (var speck = new SolidBrush(Color.FromArgb(27, Color.White)))
         using (var grain = new SolidBrush(Color.FromArgb(33, Color.Black)))
             for (int i = 0; i < 22000; i++) g.FillRectangle(i % 2 == 0 ? speck : grain, random.NextSingle() * 24, random.NextSingle() * h, .034f, .028f);
-        for (int i = 0; i < 24; i += 4) Rect(0xecebdd, i, road / 2 - .055f, 2, .11f);
+        if (TravelLanes.TwoWay(o.Width))
+            for (int i = 0; i < 24; i += 4) Rect(0xecebdd, i, road / 2 - .055f, 2, .11f);
         for (int r = 0; r < o.Rows; r++)
         {
             float y = road + (float)o.LaneWidth * r;

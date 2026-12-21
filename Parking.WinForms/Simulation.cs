@@ -41,7 +41,7 @@ internal record Frame(Body Driver, Body[] Others, RoadReport Report, Sensor[] Se
 internal record Scenario(RoadOptions Road, VehicleSettings Start, int Model, int Tint, Body[]? Objects = null,
     bool DynamicObjects = false, bool Vertical = false, ScenarioEvent Script = ScenarioEvent.None)
 {
-    public static Scenario Default => new(new(36, 6, 2.5, 2, new()), new(new(4.6, 1.8, .5), 10, 4.4, Heading.East, 14, 5, 10), 3, 0x1675ed);
+    public static Scenario Default => new(new(36, 6, 2.5, 2, new()), new(new(4.6, 1.8, .5), 10, TravelLanes.Center(6, false), Heading.East, 14, 5, 10), 3, 0x1675ed);
     public static Scenario FromLogic(Parking.Logic.World.Scenario source)
     {
         source.CreateRoad();
@@ -55,11 +55,23 @@ internal record Scenario(RoadOptions Road, VehicleSettings Start, int Model, int
     public Area Lane(int index) => new(0, Road.Width + Road.LaneWidth * index, Road.Length, Road.LaneWidth);
     public double Across => Road.Width + Road.Rows * Road.LaneWidth;
 
-    public Scenario Reshuffle() => this with
+    public Scenario Reshuffle() => InTravelLane() with
     {
         Road = Road with { Seed = Random.Shared.Next() },
         Objects = null, Script = ScenarioEvent.None
     };
+
+    public Scenario InTravelLane(bool recenter = false)
+    {
+        if (Start.Direction is Heading.North or Heading.South) return this;
+        bool west = Start.Direction == Heading.West;
+        double middle = Road.Width / 2;
+        double half = Start.Size.Width / 2;
+        bool inside = TravelLanes.TwoWay(Road.Width) &&
+            (west ? Start.Y + half <= middle : Start.Y - half >= middle);
+        if (!recenter && (inside || Start.Y == TravelLanes.Center(Road.Width, west))) return this;
+        return this with { Start = Start with { Y = TravelLanes.Center(Road.Width, west) } };
+    }
 
     // Сохраняем размеры улицы, если кузов помещается. При поперечном
     // старте оставляем место для перекладки руля в несколько приёмов.

@@ -12,6 +12,9 @@ public sealed class TrafficPhysics : ITrafficPhysics
     private double _progress, _velocity, _waiting;
     private bool _returning;
     private TrafficPose _position;
+    public bool UsesFarLane => _active != null && _usesFarLane;
+    private bool _usesFarLane;
+    public bool FarLaneBusy { get; set; }
     public Func<Area?>? EnteringSpace { get; set; }
     public Func<Area?>? DriverBounds { get; set; }
 
@@ -44,23 +47,33 @@ public sealed class TrafficPhysics : ITrafficPhysics
 
         bool facingWest = request.Car.Pose?.HeadingDegrees == 180;
         int preferred = request.Arriving ? (parked.X <= mapLength / 2 ? 1 : -1) : (facingWest ? 1 : -1);
-        double approachY = parked.Y <= roadWidth
-            ? roadWidth / 2 : roadWidth - car.Height / 2 - .3;
         var driver = DriverBounds?.Invoke();
         foreach (int direction in new[] { preferred, -preferred })
         foreach (double radiusScale in new[] { 1.2, 1.5, 1.9 })
         {
+            bool west = request.Arriving ? direction < 0 : facingWest;
+            double approachY = parked.Y <= roadWidth ? roadWidth / 2 : TravelLanes.Center(roadWidth, west);
+            bool usesFarLane = false;
             double radius = Math.Max(Math.Max(4.0, car.Width * radiusScale), Math.Abs(parked.Y - approachY) / 1.8);
+            double outerRoom = approachY - car.Height / 2 - .01;
+            if (outerRoom > 0)
+                radius = Math.Max(radius, (car.Width * car.Width / 4 - outerRoom * outerRoom)
+                    / (2 * outerRoom) - car.Height / 2);
             // Если вперёд выехать нельзя, сдаём назад только на две дуги,
             // а по дороге уезжаем уже передним ходом.
             var path = new PathGeometry(parked, approachY, radius, direction, mapLength,
-                request.Arriving, request.Arriving ? direction < 0 : facingWest,
+                request.Arriving, west,
                 !request.Arriving && direction != preferred);
             bool clear = true;
             int samples = (int)Math.Ceiling(path.Length / .04);
             for (int i = 0; i <= samples; i++)
             {
                 var p = path.At(path.Length * i / samples);
+                if (TravelLanes.TwoWay(roadWidth) && p.Bounds.Y < roadWidth / 2)
+                {
+                    if (FarLaneBusy) { clear = false; break; }
+                    usesFarLane = true;
+                }
                 if (InsideMap(p, roadWidth, mapLength, mapHeight) &&
                     !obstacles.Any(o => Intersects(p, o)) &&
                     !(entering is Area space && Intersects(p, space)) &&
@@ -69,6 +82,7 @@ public sealed class TrafficPhysics : ITrafficPhysics
                 break;
             }
             if (!clear) continue;
+            _usesFarLane = usesFarLane;
             _path = path;
             _position = path.At(0) with { Wheels = 0 };
             _progress = _waiting = 0;
@@ -89,6 +103,7 @@ public sealed class TrafficPhysics : ITrafficPhysics
         private readonly int direction;
         private readonly bool arriving, west, backOut;
         public double Length { get; }
+        public bool ClearedSpace(double progress) => !arriving && progress >= 2 * arc;
 
         public PathGeometry(TrafficPose target, double roadY, double radius, int direction,
             double mapLength, bool arriving, bool west, bool backOut)
@@ -220,7 +235,10 @@ public sealed class TrafficPhysics : ITrafficPhysics
             _progress = progress;
             _velocity = speed;
             _waiting = speed == 0 ? _waiting + dt : 0;
-            if (!_returning && _waiting >= 2)
+            // Если освободившееся место уже заняли для заезда, дожидаемся
+            // проезда на полосе, не сдаём обратно в тот же проём.
+            bool returningIntoSpace = _path.ClearedSpace(_progress) && entering is Area reserved && reserved.Overlaps(active.Car.Bounds);
+            if (!_returning && !returningIntoSpace && _waiting >= 2)
             {
                 _returning = true;
                 _waiting = 0;
